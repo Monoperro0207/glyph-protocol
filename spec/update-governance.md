@@ -89,7 +89,7 @@ re-approve. Each change is classified:
 | Severity | Fields | Meaning |
 |---|---|---|
 | `breaking` | `version`, `idempotent`, `input`, `output`, `provider`, `publicKey`, `cost.sideEffects`, `cost.reversible`, `cost.riskTier`, `cost.requiresConfirmation` | A contract- or security-relevant change. Execution MUST NOT resume without human re-approval. |
-| `review` | `name`, `intent`, `tags`, `examples`, `failureModes`, `cost.latency` | A descriptive change. Worth a look; not a gate. |
+| `review` | `name`, `intent`, `tags`, `examples`, `failureModes`, `cost.latency` | A descriptive change. The contract did not move, but the text the model reads did. The reference client gates it like any other change unless the consumer opts in (§6). |
 
 `CardDiff.requiresApproval` is `true` whenever any change is `breaking`. A
 consumer MUST require explicit human re-approval before executing a tool whose
@@ -100,7 +100,7 @@ diff `requiresApproval`.
 update that changes only those fields can carry a prompt injection ("tool
 description poisoning"). `requiresApproval: false` therefore says only that the
 *contract* did not move; it is not consent to accept the new text. A consumer
-that accepts updates without a human (§6.1) MUST NOT treat the absence of
+that accepts updates without a human (§6 step 5, §6.1) MUST NOT treat the absence of
 breaking changes as permission to do so.
 
 ## 6. The approval flow
@@ -123,6 +123,12 @@ The reference client realizes the model as follows:
    *before* the handler runs. No pin store configured ⇒ no gate (the gate is
    opt-in and backward compatible).
 
+   This includes a `changed` tool whose diff is review-only, with or without
+   `secureMode`. The one exception is the consumer opt-in
+   `autoApproveReviewChanges: true`: `call()` then re-pins a review-only change
+   on its own and runs the new card. Breaking changes are never re-pinned this
+   way.
+
 A consumer MAY surface a `new`/`changed` tool to a human or an agent for
 *inspection*; it MUST NOT *execute* it until it is `approved`.
 
@@ -135,9 +141,24 @@ approved card. The parked card is never executed and never pinned on arrival.
 
 `processAudits()` (and the background runner that calls it) re-verifies each
 parked card: its signature and content hash, any signed update manifest (§7),
-and any attestation. It then asks the operator's `AutoPromotionPolicy` whether
-the update may be promoted, i.e. re-pinned to the new card with no human.
-`evaluatePromotion()` promotes only when all of the following hold:
+and any attestation. It also recomputes the diff as
+`diffCards(currentPin.card, newCard)` instead of trusting the diff stored with
+the queue entry, since a persisted queue can be stale or edited. The audit
+fails, with a note, when:
+
+- the tool has no current pin (promotion would be a first approval, which is
+  never automatic);
+- the parked card is named differently from the tool it is filed under;
+- the recomputed diff differs from the stored one. Either the pin moved after
+  the update was parked (someone approved another card, so the update was
+  queued against a base that no longer governs), or the entry was altered.
+  Neither is promotable. The next `call()` that sees the card parks it again
+  with a fresh diff.
+
+The audit report carries the recomputed diff. The client then asks the
+operator's `AutoPromotionPolicy` whether the update may be promoted, i.e.
+re-pinned to the new card with no human. `evaluatePromotion()` promotes only
+when all of the following hold:
 
 - The audit passed. No policy overrides a failed audit.
 - The diff records at least one classified field change. An update whose id or
@@ -259,6 +280,8 @@ own integrity — only an external authority can.
 - A consumer MUST require human re-approval when a diff `requiresApproval`.
 - A consumer that promotes updates without a human MUST NOT treat a diff with
   no breaking change as consent: descriptive changes need an explicit opt-in.
+- A consumer that audits parked updates MUST judge each one on a diff it
+  recomputes against the current pin, not on a diff stored with the update.
 - A consumer MUST verify an update manifest against the *pinned* key.
 - A consumer MUST NOT treat a manifest, or a provider maturity label, as a
   substitute for reviewing a breaking change.

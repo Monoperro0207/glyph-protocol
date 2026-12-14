@@ -159,9 +159,17 @@ export interface AuditReport {
   manifest: 'valid' | 'invalid' | 'absent'
   /** External attestation: 'valid', 'invalid' (all verifiers rejected), or 'absent'. */
   attestation: 'valid' | 'invalid' | 'absent'
-  /** The diff from the stable pin to the new card, carried from the queue entry. */
+  /**
+   * The diff from the current pin to the new card, recomputed at audit time
+   * (the queue entry's stored diff is not trusted). When the tool has no pin,
+   * or the parked card is filed under another name, this is the stored diff,
+   * unverified, and `ok` is false.
+   */
   diff: CardDiff
-  /** True when every applicable check passed. */
+  /**
+   * True when every applicable check passed, including that the stored diff
+   * matches the one recomputed against the current pin.
+   */
   ok: boolean
   /** Human-readable notes for any failed check. */
   notes: string[]
@@ -244,10 +252,14 @@ export class GlyphClient {
      */
     secureMode?: boolean
     /**
-     * When secureMode is active, review-only card changes (intent, tags,
-     * examples, etc.) are blocked by default. Set this to `true` to restore
-     * the auto-approve behaviour for review-only changes while keeping all
-     * other secureMode protections.
+     * With a PinStore, a card change whose diff is review-only (intent, tags,
+     * examples, failureModes, name, cost.latency) is gated like any other
+     * change by default: call() refuses the tool, or parks the update when
+     * `resilientUpdates` is on. This applies with or without `secureMode`.
+     * Set this to `true` to re-pin review-only changes automatically. Those
+     * fields are text the model reads, so opting in lets the provider change
+     * what the agent is told about a tool with no human review. Breaking
+     * changes are never auto-approved. Defaults to `false`.
      */
     autoApproveReviewChanges?: boolean
     /**
@@ -368,7 +380,8 @@ export class GlyphClient {
    * Hardened defaults applied (each still overridable by `options`):
    * - `secureMode: true` — refuse to run a tool that is not pinned/approved.
    * - `verifyReceipts: true` — verify every response receipt against the pin.
-   * - `autoApproveReviewChanges: false` — even descriptive card changes pause.
+   * - `autoApproveReviewChanges: false` — even descriptive card changes pause
+   *   (also the constructor default; set here explicitly so it cannot drift).
    * - `tofu: false` — never auto-trust a tool on first sight.
    *
    * A {@link PinStore} is **required** (use a persistent `FilePinStore`); the
@@ -701,9 +714,10 @@ export class GlyphClient {
   /**
    * Pin gate for call(): with a PinStore configured, a tool must have a pin
    * that still matches its current card. A new tool throws
-   * GlyphNotApprovedError. A changed tool whose diff is breaking throws.
-   * A changed tool whose diff is non-breaking ('review') auto-updates its
-   * pin so execution resumes without human re-approval.
+   * GlyphNotApprovedError. A changed tool throws (or, with resilientUpdates,
+   * is parked while the stable pin keeps running), whatever the diff says,
+   * unless `autoApproveReviewChanges` is set and the diff is review-only: then
+   * the pin is updated so execution resumes without human re-approval.
    */
   private async ensureApproved(name: string): Promise<void> {
     if (!this.pins) return
@@ -728,17 +742,15 @@ export class GlyphClient {
       await this.pins.set({ toolName: name, approvedAt: new Date().toISOString(), card })
       return
     }
-    // In secureMode, review-only changes (intent, tags, examples) are NOT
-    // auto-approved unless the caller explicitly opted in via
-    // `autoApproveReviewChanges`. Even descriptive metadata can affect tool
-    // selection by AI agents, so the default is strict.
-    if (this.secureMode && !this.autoApproveReviewChanges) {
-      // Fall through to the throw below — every change requires human approval.
-    }
-    // Auto-approve non-breaking changes (e.g. intent rewording, example updates).
-    // Breaking changes — key swaps, risk escalation, schema changes — still
-    // require explicit human re-approval.
-    else if (
+    // Review-only changes (intent, tags, examples, ...) are re-pinned without a
+    // human ONLY when the caller opted in via `autoApproveReviewChanges`, in
+    // every mode. Descriptive metadata is text the model reads, so rewriting
+    // it can inject instructions ("tool description poisoning"); by default a
+    // review-only change is gated like any other change (thrown below, or
+    // parked when resilientUpdates is on). Breaking changes — key swaps, risk
+    // escalation, schema changes — always require explicit re-approval.
+    if (
+      this.autoApproveReviewChanges &&
       inspection.status === 'changed' &&
       inspection.diff &&
       !inspection.diff.requiresApproval
@@ -906,17 +918,59 @@ export class GlyphClient {
       if (attestation === 'invalid') notes.push('attestation rejected by all verifiers')
     }
 
-    const ok = signatureValid && manifest !== 'invalid' && attestation !== 'invalid'
+    // 4. The diff is recomputed from the current pin, never taken from the
+    // queue entry: a persisted queue can be stale or edited, and a stored diff
+    // claiming a harmless change must not decide promotion of a card that
+    // actually changes its contract. See {@link recomputeDiff}.
+    const { diff, diffVerified } = await this.recomputeDiff(entry, notes)
+
+    const ok = signatureValid && manifest !== 'invalid' && attestation !== 'invalid' && diffVerified
     return {
       toolName: entry.toolName,
       newCardId: entry.newCard.id,
       signatureValid,
       manifest,
       attestation,
-      diff: entry.diff,
+      diff,
       ok,
       notes,
     }
+  }
+
+  /**
+   * Recomputes a parked update's diff as `diffCards(currentPin.card, newCard)`.
+   * `diffVerified` is false, with a note, when:
+   * - the parked card is filed under another tool's name;
+   * - there is no current pin (nothing to diff against, and a promotion would
+   *   amount to a first approval, which is never automatic); the stored diff
+   *   is returned for display only;
+   * - the recomputed diff differs from the one stored at parking time: either
+   *   the pin moved since (a human approved something else, so the parked
+   *   update was judged against a base that no longer governs), or the entry
+   *   was altered. Neither is promotable. The next call() that sees the card
+   *   parks it again with a fresh diff.
+   */
+  private async recomputeDiff(
+    entry: PendingAuditEntry,
+    notes: string[],
+  ): Promise<{ diff: CardDiff; diffVerified: boolean }> {
+    if (entry.newCard.name !== entry.toolName) {
+      notes.push(`parked card is named "${entry.newCard.name}", not "${entry.toolName}"`)
+      return { diff: entry.diff, diffVerified: false }
+    }
+    const pin = this.pins ? await this.pins.get(entry.toolName) : undefined
+    if (!pin) {
+      notes.push('no current pin to diff against; the stored diff is unverified')
+      return { diff: entry.diff, diffVerified: false }
+    }
+    const diff = diffCards(pin.card, entry.newCard)
+    if (canonicalHash(diff) !== canonicalHash(entry.diff)) {
+      notes.push(
+        'stored diff does not match the diff recomputed against the current pin (the pin moved since the update was parked, or the queue entry was altered)',
+      )
+      return { diff, diffVerified: false }
+    }
+    return { diff, diffVerified: true }
   }
 
   /** True when any registered verifier trusts the card's attestation. */

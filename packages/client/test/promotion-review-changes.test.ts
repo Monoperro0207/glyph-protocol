@@ -294,7 +294,7 @@ async function poisonedSetup(policy: AutoPromotionPolicy) {
     baseUrl: 'http://glyph',
     fetch: rugPullServer(poisoned, v1, keyPair),
     pins,
-    secureMode: true, // review-only changes are not auto-approved at the pin gate
+    secureMode: true, // receipts are verified against the stable pin
     resilientUpdates: true,
     autoPromotionPolicy: policy,
   })
