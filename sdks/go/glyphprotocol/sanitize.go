@@ -3,7 +3,6 @@ package glyphprotocol
 import (
 	"sort"
 	"strings"
-	"unicode"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -32,28 +31,45 @@ func escapePathToken(token string) string {
 	return strings.ReplaceAll(token, "/", "~1")
 }
 
-func isTag(r rune) bool        { return r >= 0xE0000 && r <= 0xE007F }
-func isZeroWidth(r rune) bool {
-	switch r {
-	case 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF:
-		return true
+// runeRange is an inclusive range of code points.
+type runeRange struct{ lo, hi rune }
+
+// The stripped set is every Unicode Default_Ignorable_Code_Point plus
+// U+FFF9-FFFB, expressed as a fixed explicit list that must match
+// packages/core/src/index.ts exactly.
+var (
+	tagRanges = []runeRange{{0xE0000, 0xE007F}}
+
+	zeroWidthRanges = []runeRange{
+		{0x00AD, 0x00AD}, {0x034F, 0x034F}, {0x115F, 0x1160}, {0x17B4, 0x17B5},
+		{0x180B, 0x180F}, {0x200B, 0x200D}, {0x2060, 0x2065}, {0x206A, 0x206F},
+		{0x3164, 0x3164}, {0xFE00, 0xFE0F}, {0xFEFF, 0xFEFF}, {0xFFA0, 0xFFA0},
+		{0xFFF0, 0xFFFB}, {0x1BCA0, 0x1BCA3}, {0x1D173, 0x1D17A}, {0xE0080, 0xE0FFF},
+	}
+
+	bidiRanges = []runeRange{
+		{0x061C, 0x061C}, {0x200E, 0x200F}, {0x202A, 0x202E}, {0x2066, 0x2069},
+	}
+
+	// C0 excluding tab/LF/CR, plus DEL and C1.
+	controlRanges = []runeRange{
+		{0x00, 0x08}, {0x0B, 0x0C}, {0x0E, 0x1F}, {0x7F, 0x9F},
+	}
+)
+
+func inRanges(r rune, ranges []runeRange) bool {
+	for _, rg := range ranges {
+		if r >= rg.lo && r <= rg.hi {
+			return true
+		}
 	}
 	return false
 }
-func isBidi(r rune) bool {
-	switch r {
-	case 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069:
-		return true
-	}
-	return false
-}
-func isControl(r rune) bool {
-	// C0 excluding tab/LF/CR, plus C1.
-	if r == '\t' || r == '\n' || r == '\r' {
-		return false
-	}
-	return (r >= 0x00 && r <= 0x1F) || (r >= 0x7F && r <= 0x9F)
-}
+
+func isTag(r rune) bool       { return inRanges(r, tagRanges) }
+func isZeroWidth(r rune) bool { return inRanges(r, zeroWidthRanges) }
+func isBidi(r rune) bool      { return inRanges(r, bidiRanges) }
+func isControl(r rune) bool   { return inRanges(r, controlRanges) }
 
 func stripRunes(s string, match func(rune) bool) (string, int) {
 	out := make([]rune, 0, len(s))
@@ -85,10 +101,20 @@ func sanitizeString(s, path string) (string, []SanitizationFinding) {
 	add("control-char", n)
 	nfkc := norm.NFKC.String(cur)
 	if nfkc != cur {
-		findings = append(findings, SanitizationFinding{Path: path, Kind: "nfkc-normalized", Count: 1})
+		// Mirror the reference: count code points that change under NFKC
+		// individually (at least 1).
+		count := 0
+		for _, r := range cur {
+			if norm.NFKC.String(string(r)) != string(r) {
+				count++
+			}
+		}
+		if count == 0 {
+			count = 1
+		}
+		findings = append(findings, SanitizationFinding{Path: path, Kind: "nfkc-normalized", Count: count})
 		cur = nfkc
 	}
-	_ = unicode.IsLetter // keep unicode import meaningful
 	return cur, findings
 }
 
@@ -119,8 +145,9 @@ func sanitizeValue(value any, path string) (any, []SanitizationFinding) {
 	}
 }
 
-// Sanitize strips provably invisible / dangerous Unicode from every string
-// in `value`, then applies NFKC normalisation. Mirrors @glyphp/core.sanitize.
+// Sanitize strips Unicode tags, Default_Ignorable_Code_Points (zero-width,
+// variation selectors, invisible format characters), directional marks and
+// C0/C1 controls from every string in `value`, then applies NFKC normalisation. Mirrors @glyphp/core.sanitize.
 func Sanitize(value any) SanitizeResult {
 	out, findings := sanitizeValue(value, "")
 	sort.SliceStable(findings, func(i, j int) bool {
