@@ -73,8 +73,9 @@ def fingerprint_key(public_key_hex: str) -> str:
 
 # ---- sanitization ----------------------------------------------------------
 #
-# Mirrors @glyphp/core `sanitize()`. The same Unicode categories are removed
-# in the same order so the inspection report is byte-identical across SDKs.
+# Mirrors @glyphp/core `sanitize()`. The same code points are removed in the
+# same order, so the removal findings are identical across SDKs; NFKC follows
+# this Python's Unicode version (spec/protocol.md §8.3).
 
 # Every Unicode Default_Ignorable_Code_Point plus U+FFF9-FFFB, as a fixed
 # explicit list (deliberately NOT derived from `unicodedata`, whose tables
@@ -139,10 +140,39 @@ def _escape_path_token(token: str) -> str:
     return token.replace("~", "~0").replace("/", "~1")
 
 
+# A surrogate pair, or a single surrogate. Python keeps surrogates in a `str`
+# as separate code points (e.g. from `json.loads` of an unpaired `\uD800`
+# escape, or `surrogateescape` decoding), and `json.dumps` writes a
+# high + low run back as an escaped pair that every parser reads as one
+# supplementary character.
+_SURROGATES = re.compile("[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]")
+
+
+def _surrogate_repl(m: re.Match[str]) -> str:
+    pair = m.group()
+    if len(pair) == 2:
+        return chr(0x10000 + ((ord(pair[0]) - 0xD800) << 10) + (ord(pair[1]) - 0xDC00))
+    return "\ufffd"
+
+
+def _well_formed(s: str) -> str:
+    """Step 0 of spec/protocol.md §8.3: read the string as UTF-16 would.
+
+    An adjacent high + low surrogate becomes the code point it encodes (what
+    the TypeScript reference and any JSON parser see), and every remaining
+    surrogate becomes U+FFFD (what Go's JSON decoder produces). Without this,
+    removing a character between two halves leaves them adjacent, and the
+    serialized output carries a character the strip passes never saw. Not
+    reported as a finding: an SDK whose decoder did the replacement cannot
+    count it.
+    """
+    return _SURROGATES.sub(_surrogate_repl, s)
+
+
 def _sanitize_string(s: str, path: str) -> tuple[str, list[dict]]:
     findings: list[dict] = []
 
-    out = s
+    out = _well_formed(s)
     for kind, pattern in _STRIP_REGEXES:
         count = len(pattern.findall(out))
         if count:
@@ -171,9 +201,15 @@ def _sanitize_value(value: Any, path: str) -> tuple[Any, list[dict]]:
             findings.extend(f)
         return out, findings
     if isinstance(value, dict):
-        out_d: dict[str, Any] = {}
-        findings = []
+        # Keys are not sanitized, only made well-formed (step 0). If two keys
+        # become equal, the later one wins, as in a JSON decoder that does
+        # the replacement itself (Go's).
+        entries: dict[Any, Any] = {}
         for k, v in value.items():
+            entries[_well_formed(k) if isinstance(k, str) else k] = v
+        out_d: dict[Any, Any] = {}
+        findings = []
+        for k, v in entries.items():
             nv, f = _sanitize_value(v, f"{path}/{_escape_path_token(str(k))}")
             out_d[k] = nv
             findings.extend(f)
@@ -184,7 +220,8 @@ def _sanitize_value(value: Any, path: str) -> tuple[Any, list[dict]]:
 def sanitize(value: Any) -> dict:
     """Returns `{value, report: {modified, findings}}`.
 
-    `findings` is sorted by (path, kind) so the resulting report is
+    `findings` is sorted by (path, kind) in code point order (Python's `str`
+    ordering; paths hold no surrogates after step 0), so the report is
     deterministic and matches the TypeScript implementation.
     """
     out, findings = _sanitize_value(value, "")

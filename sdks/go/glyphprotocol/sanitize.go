@@ -3,6 +3,7 @@ package glyphprotocol
 import (
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -84,6 +85,28 @@ func stripRunes(s string, match func(rune) bool) (string, int) {
 	return string(out), count
 }
 
+// toValidUTF8 is step 0 of spec/protocol.md §8.3: every byte that does not
+// start a valid UTF-8 sequence becomes U+FFFD (exactly what a range loop
+// yields), so the strip passes see only Unicode scalar values and no removal
+// can join leftover bytes into a new code point. A Go string cannot hold a
+// surrogate code point; encoding/json already turns an unpaired `\uD800`-style
+// escape into U+FFFD while decoding, which is the same result the TypeScript
+// and Python SDKs reach in this step. Not reported as a finding, for that
+// reason: by the time Sanitize sees a decoded value the repair is invisible.
+// Unlike strings.ToValidUTF8, which collapses a run of bad bytes into one
+// U+FFFD, this replaces each one, matching encoding/json.
+func toValidUTF8(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	for _, r := range s {
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func sanitizeString(s, path string) (string, []SanitizationFinding) {
 	var findings []SanitizationFinding
 	add := func(kind string, count int) {
@@ -91,7 +114,7 @@ func sanitizeString(s, path string) (string, []SanitizationFinding) {
 			findings = append(findings, SanitizationFinding{Path: path, Kind: kind, Count: count})
 		}
 	}
-	cur, n := stripRunes(s, isTag)
+	cur, n := stripRunes(toValidUTF8(s), isTag)
 	add("unicode-tags", n)
 	cur, n = stripRunes(cur, isZeroWidth)
 	add("zero-width", n)
@@ -132,9 +155,22 @@ func sanitizeValue(value any, path string) (any, []SanitizationFinding) {
 		}
 		return out, all
 	case map[string]any:
-		out := make(map[string]any, len(v))
+		// Keys are not sanitized, only made valid UTF-8 (step 0). A decoded
+		// JSON object never needs this; for a map built in code, keys are
+		// visited in byte order so that, if two keys become equal, the result
+		// is deterministic (the last one wins).
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		entries := make(map[string]any, len(v))
+		for _, k := range keys {
+			entries[toValidUTF8(k)] = v[k]
+		}
+		out := make(map[string]any, len(entries))
 		var all []SanitizationFinding
-		for k, item := range v {
+		for k, item := range entries {
 			nv, f := sanitizeValue(item, path+"/"+escapePathToken(k))
 			out[k] = nv
 			all = append(all, f...)
@@ -147,7 +183,11 @@ func sanitizeValue(value any, path string) (any, []SanitizationFinding) {
 
 // Sanitize strips Unicode tags, Default_Ignorable_Code_Points (zero-width,
 // variation selectors, invisible format characters), directional marks and
-// C0/C1 controls from every string in `value`, then applies NFKC normalisation. Mirrors @glyphp/core.sanitize.
+// C0/C1 controls from every string in `value`, then applies NFKC
+// normalisation. Invalid UTF-8 in strings and map keys is first replaced
+// with U+FFFD, without a finding. Findings are sorted by path, then kind;
+// Go's string comparison is byte order, which for valid UTF-8 is code point
+// order as spec/protocol.md §8.3 requires. Mirrors @glyphp/core.sanitize.
 func Sanitize(value any) SanitizeResult {
 	out, findings := sanitizeValue(value, "")
 	sort.SliceStable(findings, func(i, j int) bool {

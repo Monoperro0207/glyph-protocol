@@ -5,6 +5,7 @@ of the invisible characters under test.
 """
 from __future__ import annotations
 
+import json
 import unicodedata
 
 import pytest
@@ -150,3 +151,111 @@ def test_source_has_no_invisible_characters() -> None:
 
     text = open(core.__file__, encoding="utf-8").read()
     assert not any(_in_any(ord(ch)) and ch not in "\t\n\r" for ch in text)
+
+
+# --- Step 0: unpaired surrogates (spec/protocol.md §8.3) --------------------
+# Surrogates are built with chr(), so this file holds none.
+
+FFFD = chr(0xFFFD)
+
+
+def _kind_of(cp: int) -> str:
+    return next(kind for kind, ranges in CLASSES.items() if any(lo <= cp <= hi for lo, hi in ranges))
+
+
+def test_unpaired_surrogates_replaced_before_stripping_reported_bypass() -> None:
+    # "Hi" + DB40 ZWSP DC49 DB40 RLO DC4E: removing U+200B and U+202E used to
+    # leave the halves adjacent, and json.dumps wrote them as an escaped pair
+    # that parsers read as the tag characters U+E0049 and U+E004E.
+    text = "Hi" + "".join(map(chr, (0xDB40, 0x200B, 0xDC49, 0xDB40, 0x202E, 0xDC4E)))
+    first = sanitize({"text": text})
+    assert first["value"] == {"text": "Hi" + FFFD * 4}
+    assert first["report"]["findings"] == [
+        {"path": "/text", "kind": "bidi-override", "count": 1},
+        {"path": "/text", "kind": "zero-width", "count": 1},
+    ]
+    assert sanitize(first["value"])["report"]["modified"] is False
+    # What a consumer parses back from the wire carries no tag character.
+    reparsed = json.loads(json.dumps(first["value"]))["text"]
+    assert not any(_in_any(ord(ch)) for ch in reparsed)
+
+
+def test_reproduction_through_json_loads() -> None:
+    raw = '{"text":"Hi\\udb40\\u200b\\udc49\\udb40\\u202e\\udc4e"}'
+    result = sanitize(json.loads(raw))
+    assert result["value"] == {"text": "Hi" + FFFD * 4}
+    assert [f["kind"] for f in result["report"]["findings"]] == ["bidi-override", "zero-width"]
+
+
+def test_unpaired_and_paired_surrogates() -> None:
+    hi, lo, smile = chr(0xD800), chr(0xDC00), chr(0x1F600)
+    result = sanitize([lo + "a" + hi, lo + hi, hi + smile, smile + lo])
+    assert result["value"] == [FFFD + "a" + FFFD, FFFD * 2, FFFD + smile, smile + FFFD]
+    # Not a finding: Go's JSON decoder does this replacement before its
+    # Sanitize can see it.
+    assert result["report"] == {"modified": False, "findings": []}
+    # An adjacent high + low pair in a str is the code point it encodes (what
+    # json.dumps writes and every parser reads), so a tag spelled that way is
+    # stripped as a tag.
+    tag = sanitize("a" + chr(0xDB40) + chr(0xDC49) + "b")
+    assert tag["value"] == "ab"
+    assert tag["report"]["findings"] == [{"path": "", "kind": "unicode-tags", "count": 1}]
+    # An escaped pair arriving through json.loads is already one code point.
+    assert json.loads('"\\ud83d\\ude00"') == smile
+
+
+def test_surrogateescape_bytes_become_replacement() -> None:
+    # Undecodable bytes smuggled in as DC80-DCFF by surrogateescape.
+    s = b"a\xff\xed\xa0\x80b".decode("utf-8", "surrogateescape")
+    result = sanitize(s)
+    assert result["value"] == "a" + FFFD * 4 + "b"
+    assert result["report"]["modified"] is False
+
+
+def test_brute_force_halves_around_every_strippable_bmp_code_point() -> None:
+    # Every high half with 4 spread-out low halves, and every low half with 4
+    # spread-out high halves, around every strippable BMP code point (the full
+    # grid is in the differential fuzz). One string per code point and
+    # direction: neighbouring triples cannot pair up (low then high is not a
+    # pair), so this equals sanitizing each triple on its own.
+    spread = (0x000, 0x155, 0x2AA, 0x3FF)
+    bmp = [cp for lo, hi in ALL_RANGES for cp in range(lo, min(hi, 0xFFFF) + 1)]
+    for cp in bmp:
+        c = chr(cp)
+        by_high = "".join(
+            chr(0xD800 + a) + c + chr(0xDC00 + b) for a in range(0x400) for b in spread
+        )
+        by_low = "".join(
+            chr(0xD800 + b) + c + chr(0xDC00 + a) for a in range(0x400) for b in spread
+        )
+        for s in (by_high, by_low):
+            result = sanitize(s)
+            n = 0x400 * len(spread)
+            assert result["value"] == FFFD * (2 * n), f"U+{cp:04X}"
+            assert result["report"]["findings"] == [{"path": "", "kind": _kind_of(cp), "count": n}]
+            assert sanitize(result["value"])["report"]["modified"] is False
+
+
+def test_object_keys_made_well_formed_later_key_wins() -> None:
+    hi, lo = chr(0xD800), chr(0xDC00)
+    value = {"k" + hi: "a" + chr(0x200B) + "b", hi: "x" + chr(0x200B), lo: "y" + chr(0x00AD)}
+    result = sanitize(value)
+    assert result["value"] == {"k" + FFFD: "ab", FFFD: "y"}
+    assert result["report"]["findings"] == [
+        {"path": "/k" + FFFD, "kind": "zero-width", "count": 1},
+        {"path": "/" + FFFD, "kind": "zero-width", "count": 1},
+    ]
+    # Keys keep their other characters, invisible ones included.
+    zw = "a" + chr(0x200B)
+    assert sanitize({zw: "v"})["value"] == {zw: "v"}
+
+
+def test_finding_paths_in_code_point_order() -> None:
+    zw, lrm = "a" + chr(0x200B) + "b", chr(0x200E)
+    keys = [chr(0x1F600), chr(0xFF76), "z" + chr(0x10000), "z" + chr(0xFFFC), "z" + chr(0xD7FF), "z"]
+    value = {k: (zw if not k.startswith("z") else lrm) for k in keys}
+    paths = [f["path"] for f in sanitize(value)["report"]["findings"]]
+    assert paths == [
+        "/z", "/z" + chr(0xD7FF), "/z" + chr(0xFFFC), "/z" + chr(0x10000),
+        "/" + chr(0xFF76), "/" + chr(0x1F600),
+    ]

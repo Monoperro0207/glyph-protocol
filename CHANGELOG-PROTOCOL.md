@@ -5,7 +5,7 @@ CHANGELOGs in each `packages/*/CHANGELOG.md`. The wire version is the
 `PROTOCOL_VERSION` constant in `@glyphp/types` — clients and servers must
 agree on it at the handshake.
 
-## 1.0 — 2026-12-14 update: sanitizer covers all default-ignorable code points
+## 1.0 — 2026-12-14 update: sanitizer covers all default-ignorable code points and unpaired surrogates
 
 Wire protocol stays `1.0`. This is an additive, server-side behavior change:
 no new finding kinds, no schema change, no new error codes.
@@ -42,6 +42,40 @@ no new finding kinds, no schema change, no new error codes.
   implement the same table, checked by new cases in
   `spec/canonical/sanitize-vectors.json` (existing case names and order are
   unchanged; new cases are appended).
+- **`nfkc-normalized` count (Go, Python).** The Go and Python SDKs used to
+  report `nfkc-normalized` with `count: 1` whatever changed; they now count
+  the code points whose individual NFKC form differs (at least 1), as the
+  TypeScript reference and §8.3 always did. A report from these SDKs for a
+  string with more than one such code point now carries a larger `count`,
+  and therefore a different `inspectionHash`.
+- **Unpaired surrogates (security fix).** An ECMAScript string or Python
+  `str` can hold unpaired surrogates, and the strip passes compared whole
+  code points, so removing a character between a high and a low half (for
+  example `\udb40`, U+200B, `\udc49`) joined them into a tag character or a
+  variation selector after the pass that should have removed it. The server
+  then delivered and signed that character, the report did not mention it, and
+  a second `sanitize()` found it. §8.3 now has a step 0: every unpaired
+  surrogate becomes U+FFFD before any removal, in strings and in object member
+  names (if two names become equal, the later member wins). The replacement
+  is not reported as a finding, because Go's JSON decoder already performs it
+  before `Sanitize` runs and cannot count it; for the same JSON text all three
+  SDKs now produce the same output and report. Previously TypeScript
+  delivered the joined character, Python kept the halves (which `json.dumps`
+  writes as an escaped pair that parsers read as the joined character), and Go
+  produced U+FFFD.
+- **Finding order.** Findings are sorted by `path` in code point order, then
+  `kind`. The TypeScript reference compared paths by UTF-16 code units, so a
+  report with paths containing both a character above U+FFFF and one in
+  U+E000–FFFF (for example U+1F600 and U+FF76) was ordered differently from the
+  Go and Python SDKs, and hashed differently. Only TypeScript output changes.
+- **Guarantees corrected.** §8.3 no longer claims reports are identical across
+  SDKs unconditionally: the strip table, step 0 and the removal findings are
+  identical whatever the Unicode version, while NFKC follows each runtime's
+  Unicode version (for example Node.js 22 folds U+A7F1 and U+1CCD6–1CCF9;
+  Python 3.13 and Go's `x/text` do not), so the output and the
+  `nfkc-normalized` finding can differ for such code points. Receipts are
+  unaffected: they commit to what the server sent. The idempotence claim now
+  states its conditions (same implementation).
 
 ## 1.0 — 2026-05-24 (updated 2026-05-25)
 

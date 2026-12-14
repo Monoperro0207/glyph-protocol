@@ -329,6 +329,53 @@ const sanitizeCases = [
     name: 'range-boundaries-kept',
     input: BOUNDARY_KEEP.map(cp).join('|'),
   },
+  // --- Unpaired surrogates (spec/protocol.md §8.3, step 0) -----------------
+  // JSON.stringify writes an unpaired surrogate as a `\udXXX` escape, so the
+  // inputs below reach each SDK through its own JSON decoder: TypeScript and
+  // Python keep the half, Go's decoder has already replaced it with U+FFFD.
+  // The rule is defined on that decoded value, and the replacement is not a
+  // finding, so all three report the same thing.
+  {
+    // The reported bypass: removing U+200B and U+202E used to join the halves
+    // into the tag characters U+E0049 and U+E004E after the tag pass.
+    name: 'lone-surrogates-joined-by-removal',
+    input: { text: 'Hi\udb40\u200b\udc49\udb40\u202e\udc4e' },
+  },
+  {
+    // Same trick for a variation selector (U+E0100 = DB40 DD00), across a
+    // removed control character.
+    name: 'lone-surrogates-variation-selector',
+    input: `x\udb40${cp(0x07)}\udd00y`,
+  },
+  {
+    // Halves in the wrong order, at the ends, and next to a real pair (which
+    // is a code point and is kept).
+    name: 'lone-surrogates-unpaired',
+    input: [`\udc00a\ud800`, `\udc00\ud800`, `\ud800${cp(0x1f600)}`, `${cp(0x1f600)}\udc00`],
+  },
+  {
+    // Object keys are made well-formed too (but not otherwise sanitized), so
+    // report paths agree; when two keys become equal the later one wins, as
+    // in Go's decoder.
+    name: 'lone-surrogates-object-keys',
+    input: {
+      'k\ud800': `a${cp(0x200b)}b`,
+      '\ud800': `x${cp(0x200b)}`,
+      '\udc00': `y${cp(0x00ad)}`,
+    },
+  },
+  {
+    // Findings are sorted by path in code point order: U+FF76 (halfwidth
+    // katakana) before U+1F600, although UTF-16 code units put U+1F600
+    // (D83D DE00) first.
+    name: 'finding-order-code-points',
+    input: {
+      [cp(0x1f600)]: `a${cp(0x200b)}b`,
+      [cp(0xff76)]: `a${cp(0x200b)}b`,
+      [`z${cp(0x10000)}`]: `${cp(0x200e)}`,
+      [`z${cp(0xfffc)}`]: `${cp(0x200e)}`,
+    },
+  },
 ]
 
 const sanitizeVectors = sanitizeCases.map(({ name, input }) => {

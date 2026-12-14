@@ -398,8 +398,45 @@ const STRIP_REGEXES: ReadonlyArray<{
 // JSON Pointer (RFC 6901) token escaping, so a finding's path is unambiguous.
 const escapeToken = (key: string): string => key.replace(/~/g, '~0').replace(/\//g, '~1')
 
+// An unpaired UTF-16 surrogate: a high half not followed by a low half, or a
+// low half not preceded by a high half. Deliberately a non-`u` regex, so it
+// matches code units rather than code points.
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g
+
+/**
+ * Replaces every unpaired surrogate with U+FFFD (spec/protocol.md §8.3,
+ * step 0). Without this, removing a character that sits between two halves
+ * joins them into a real supplementary code point (for example a tag
+ * character) after the pass that would have removed it. U+FFFD is what Go's
+ * JSON decoder already produces for the same `\uD800`-style escapes, so the
+ * three SDKs agree on the same JSON input. Not reported as a finding: an SDK
+ * whose decoder did the replacement cannot see it.
+ */
+const toWellFormed = (s: string): string => s.replace(LONE_SURROGATE, '\ufffd')
+
+/**
+ * Orders two well-formed strings by Unicode code point. JavaScript's `<`
+ * compares UTF-16 code units, which puts U+10000 and above (surrogates,
+ * D800–DFFF) before U+E000–FFFF; at the first differing unit, shift both so
+ * that surrogates sort above E000–FFFF.
+ */
+function compareCodePoints(a: string, b: string): number {
+  const n = Math.min(a.length, b.length)
+  for (let i = 0; i < n; i++) {
+    let x = a.charCodeAt(i)
+    let y = b.charCodeAt(i)
+    if (x === y) continue
+    if (x >= 0xd800 && y >= 0xd800) {
+      x += x >= 0xe000 ? -0x800 : 0x2000
+      y += y >= 0xe000 ? -0x800 : 0x2000
+    }
+    return x - y
+  }
+  return a.length - b.length
+}
+
 function sanitizeString(input: string, path: string, findings: SanitizationFinding[]): string {
-  let s = input
+  let s = toWellFormed(input)
   for (const { kind, re } of STRIP_REGEXES) {
     const matches = s.match(re)
     if (matches && matches.length > 0) {
@@ -424,13 +461,15 @@ function sanitizeValue(value: unknown, path: string, findings: SanitizationFindi
     return value.map((item, i) => sanitizeValue(item, `${path}/${i}`, findings))
   }
   if (value !== null && typeof value === 'object') {
+    const src = value as Record<string, unknown>
+    // Keys are not sanitized, only made well-formed (step 0). If two keys
+    // become equal, the later one wins, as it does in a JSON decoder that
+    // performs the replacement itself (Go's).
+    const entries = new Map<string, unknown>()
+    for (const key of Object.keys(src)) entries.set(toWellFormed(key), src[key])
     const out: Record<string, unknown> = {}
-    for (const key of Object.keys(value as Record<string, unknown>)) {
-      out[key] = sanitizeValue(
-        (value as Record<string, unknown>)[key],
-        `${path}/${escapeToken(key)}`,
-        findings,
-      )
+    for (const [key, item] of entries) {
+      out[key] = sanitizeValue(item, `${path}/${escapeToken(key)}`, findings)
     }
     return out
   }
@@ -442,10 +481,13 @@ function sanitizeValue(value: unknown, path: string, findings: SanitizationFindi
  * every Unicode Default_Ignorable_Code_Point (tag block, zero-width and other
  * format characters, variation selectors, Hangul fillers), bidi controls, the
  * interlinear annotation controls U+FFF9–FFFB, and C0/C1 control chars other
- * than tab/newline/return — then applies NFKC normalization. The exact
- * code-point table is normative in spec/protocol.md §8.3. Returns the cleaned
- * value plus a deterministic report of what was removed. Pure and idempotent:
- * sanitizing an already-clean value reports `modified: false`.
+ * than tab/newline/return — then applies NFKC normalization. Unpaired
+ * surrogates (in strings and object keys) are first replaced with U+FFFD,
+ * without a finding. The exact rules are normative in spec/protocol.md §8.3.
+ * Returns the cleaned value plus a deterministic report of what was removed,
+ * with findings sorted by path (in code point order), then kind. Pure;
+ * sanitizing its own output reports `modified: false` (§8.3 states the
+ * conditions).
  */
 export function sanitize(value: unknown): {
   value: unknown
@@ -453,8 +495,8 @@ export function sanitize(value: unknown): {
 } {
   const findings: SanitizationFinding[] = []
   const cleaned = sanitizeValue(value, '', findings)
-  findings.sort((a, b) =>
-    a.path < b.path ? -1 : a.path > b.path ? 1 : a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0,
+  findings.sort(
+    (a, b) => compareCodePoints(a.path, b.path) || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0),
   )
   return { value: cleaned, report: { modified: findings.length > 0, findings } }
 }

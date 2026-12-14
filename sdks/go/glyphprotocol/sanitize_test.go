@@ -1,6 +1,8 @@
 package glyphprotocol
 
 import (
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -165,5 +167,166 @@ func TestSanitizeIdempotent(t *testing.T) {
 	}
 	if second.Value != first.Value {
 		t.Errorf("value changed on second pass")
+	}
+}
+
+// --- Step 0: invalid UTF-8 and unpaired surrogates (spec/protocol.md §8.3) ---
+// Every input is built from byte escapes and code points, so this file holds
+// no invalid UTF-8 and no invisible characters.
+
+const replacement = "\ufffd"
+
+// wtf8 encodes a surrogate half the way WTF-8/CESU-8 would (ED A0-BF xx):
+// three bytes that are not valid UTF-8, the closest a Go string gets to a
+// lone surrogate.
+func wtf8(u rune) string {
+	return string([]byte{0xED, byte(0x80 | (u>>6)&0x3F), byte(0x80 | u&0x3F)})
+}
+
+func kindOf(r rune) string {
+	for _, k := range sanitizeRangeSpec {
+		for _, rg := range k.ranges {
+			if r >= rg[0] && r <= rg[1] {
+				return k.kind
+			}
+		}
+	}
+	return ""
+}
+
+func TestSanitizeInvalidUTF8BecomesReplacementPerByte(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"a\xffb", "a" + replacement + "b"},
+		{"a\xe2\x82b", "a" + strings.Repeat(replacement, 2) + "b"},     // truncated sequence
+		{"a\xed\xa0\x80b", "a" + strings.Repeat(replacement, 3) + "b"}, // encoded D800
+		{"\x80", replacement},
+		{"ok" + replacement, "ok" + replacement}, // a real U+FFFD is kept
+	}
+	for _, c := range cases {
+		out, f := sanitizeStr(t, c.in)
+		if out != c.want {
+			t.Errorf("%q: got %q, want %q", c.in, out, c.want)
+		}
+		// Not a finding: encoding/json does the same replacement while
+		// decoding, before Sanitize could count it.
+		if len(f) != 0 {
+			t.Errorf("%q: findings %+v, want none", c.in, f)
+		}
+	}
+}
+
+// The reported bypass, through encoding/json: the unpaired escapes are
+// U+FFFD by the time Sanitize runs, and the report matches the TypeScript and
+// Python SDKs (shared vector lone-surrogates-joined-by-removal).
+func TestSanitizeJSONUnpairedSurrogates(t *testing.T) {
+	raw := `{"text":"Hi\udb40\u200b\udc49\udb40\u202e\udc4e"}`
+	var v any
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		t.Fatal(err)
+	}
+	first := Sanitize(v)
+	got := first.Value.(map[string]any)["text"]
+	if want := "Hi" + strings.Repeat(replacement, 4); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	want := []SanitizationFinding{{"/text", "bidi-override", 1}, {"/text", "zero-width", 1}}
+	if !reflect.DeepEqual(first.Report.Findings, want) {
+		t.Errorf("findings %+v, want %+v", first.Report.Findings, want)
+	}
+	if second := Sanitize(first.Value); second.Report.Modified {
+		t.Errorf("second pass modified: %+v", second.Report)
+	}
+}
+
+// Brute force over encoded surrogate halves around every strippable BMP code
+// point: every high half with 4 spread-out low halves and every low half
+// with 4 spread-out high halves (the full grid is in the differential fuzz;
+// in Go every byte of an encoded half is invalid on its own, so the value of
+// the other half hardly matters). Removing the code point between them must
+// never yield a new code point.
+func TestSanitizeEncodedHalvesAroundStrippable(t *testing.T) {
+	var bmp []rune
+	for _, k := range sanitizeRangeSpec {
+		for _, rg := range k.ranges {
+			for r := rg[0]; r <= rg[1] && r <= 0xFFFF; r++ {
+				bmp = append(bmp, r)
+			}
+		}
+	}
+	spread := []rune{0x000, 0x155, 0x2AA, 0x3FF}
+	check := func(label string, pairs [][2]rune, c rune) {
+		var b strings.Builder
+		for _, p := range pairs {
+			b.WriteString(wtf8(p[0]))
+			b.WriteRune(c)
+			b.WriteString(wtf8(p[1]))
+		}
+		out, f := sanitizeStr(t, b.String())
+		if out != strings.Repeat(replacement, 6*len(pairs)) {
+			t.Fatalf("%s U+%04X: output is not all U+FFFD", label, c)
+		}
+		want := []SanitizationFinding{{"", kindOf(c), len(pairs)}}
+		if !reflect.DeepEqual(f, want) {
+			t.Fatalf("%s U+%04X: findings %+v, want %+v", label, c, f, want)
+		}
+		if again := Sanitize(out); again.Report.Modified {
+			t.Fatalf("%s U+%04X: second pass modified", label, c)
+		}
+	}
+	for _, c := range bmp {
+		var byHigh, byLow [][2]rune
+		for a := rune(0); a < 0x400; a++ {
+			for _, s := range spread {
+				byHigh = append(byHigh, [2]rune{0xD800 + a, 0xDC00 + s})
+				byLow = append(byLow, [2]rune{0xD800 + s, 0xDC00 + a})
+			}
+		}
+		check("every high", byHigh, c)
+		check("every low", byLow, c)
+	}
+}
+
+func TestSanitizeMapKeysMadeValid(t *testing.T) {
+	in := map[string]any{
+		"k\xff": "a\u200bb",
+		"\xfe":  "x\u200b",
+		"\xff":  "y\u00ad",
+	}
+	for i := 0; i < 20; i++ { // map order is random; the result must not be
+		res := Sanitize(in)
+		// "\xfe" and "\xff" both become U+FFFD; keys are visited in byte
+		// order, so "\xff" (the later one) wins.
+		wantValue := map[string]any{"k" + replacement: "ab", replacement: "y"}
+		if !reflect.DeepEqual(res.Value, wantValue) {
+			t.Fatalf("value %q, want %q", res.Value, wantValue)
+		}
+		want := []SanitizationFinding{{"/k" + replacement, "zero-width", 1}, {"/" + replacement, "zero-width", 1}}
+		if !reflect.DeepEqual(res.Report.Findings, want) {
+			t.Fatalf("findings %+v, want %+v", res.Report.Findings, want)
+		}
+	}
+}
+
+func TestSanitizeFindingPathsInCodePointOrder(t *testing.T) {
+	zw := "a\u200bb"
+	lrm := string(rune(0x200E))
+	res := Sanitize(map[string]any{
+		string(rune(0x1F600)):       zw,
+		string(rune(0xFF76)):        zw,
+		"z" + string(rune(0x10000)): lrm,
+		"z" + string(rune(0xFFFC)):  lrm,
+		"z" + string(rune(0xD7FF)):  lrm,
+		"z":                         lrm,
+	})
+	var got []string
+	for _, f := range res.Report.Findings {
+		got = append(got, f.Path)
+	}
+	want := []string{
+		"/z", "/z" + string(rune(0xD7FF)), "/z" + string(rune(0xFFFC)), "/z" + string(rune(0x10000)),
+		"/" + string(rune(0xFF76)), "/" + string(rune(0x1F600)),
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("paths %q, want %q", got, want)
 	}
 }

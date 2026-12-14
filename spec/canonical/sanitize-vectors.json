@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-14T17:44:20.229Z",
+  "generated": "2026-12-14T20:10:58.900Z",
   "cases": [
     {
       "name": "clean-string",
@@ -762,6 +762,131 @@
       "report": {
         "modified": false,
         "findings": []
+      }
+    },
+    {
+      "name": "lone-surrogates-joined-by-removal",
+      "input": {
+        "text": "Hi\udb40​\udc49\udb40‮\udc4e"
+      },
+      "output": {
+        "text": "Hi����"
+      },
+      "report": {
+        "modified": true,
+        "findings": [
+          {
+            "path": "/text",
+            "kind": "bidi-override",
+            "count": 1
+          },
+          {
+            "path": "/text",
+            "kind": "zero-width",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "lone-surrogates-variation-selector",
+      "input": "x\udb40\u0007\udd00y",
+      "output": "x��y",
+      "report": {
+        "modified": true,
+        "findings": [
+          {
+            "path": "",
+            "kind": "control-char",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "lone-surrogates-unpaired",
+      "input": [
+        "\udc00a\ud800",
+        "\udc00\ud800",
+        "\ud800😀",
+        "😀\udc00"
+      ],
+      "output": [
+        "�a�",
+        "��",
+        "�😀",
+        "😀�"
+      ],
+      "report": {
+        "modified": false,
+        "findings": []
+      }
+    },
+    {
+      "name": "lone-surrogates-object-keys",
+      "input": {
+        "k\ud800": "a​b",
+        "\ud800": "x​",
+        "\udc00": "y­"
+      },
+      "output": {
+        "k�": "ab",
+        "�": "y"
+      },
+      "report": {
+        "modified": true,
+        "findings": [
+          {
+            "path": "/k�",
+            "kind": "zero-width",
+            "count": 1
+          },
+          {
+            "path": "/�",
+            "kind": "zero-width",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "finding-order-code-points",
+      "input": {
+        "😀": "a​b",
+        "ｶ": "a​b",
+        "z𐀀": "‎",
+        "z￼": "‎"
+      },
+      "output": {
+        "😀": "ab",
+        "ｶ": "ab",
+        "z𐀀": "",
+        "z￼": ""
+      },
+      "report": {
+        "modified": true,
+        "findings": [
+          {
+            "path": "/z￼",
+            "kind": "bidi-override",
+            "count": 1
+          },
+          {
+            "path": "/z𐀀",
+            "kind": "bidi-override",
+            "count": 1
+          },
+          {
+            "path": "/ｶ",
+            "kind": "zero-width",
+            "count": 1
+          },
+          {
+            "path": "/😀",
+            "kind": "zero-width",
+            "count": 1
+          }
+        ]
       }
     }
   ]

@@ -65,9 +65,12 @@ selectors, Hangul fillers, bidirectional controls), the interlinear annotation
 controls and C0/C1 control characters, then applying NFKC normalization — and
 reports what it removed in the envelope's `inspection` field. The exact
 code-point table is normative in [`protocol.md` §8.3](protocol.md#83-inert-data-sanitization).
-This deterministically defuses invisible-character injection and smuggling
-vectors, including bytes hidden as variation selectors after an emoji. It
-does **not** sanitize object keys, and it does **not** stop a model from
+Unpaired surrogates are replaced with U+FFFD before anything is removed, so
+removing a character cannot join two surrogate halves into a stripped code
+point. This deterministically defuses invisible-character injection and
+smuggling vectors, including bytes hidden as variation selectors after an
+emoji. It does **not** sanitize object keys (beyond that surrogate repair),
+and it does **not** stop a model from
 obeying visible instructions embedded in a payload; see [`trust.md`](trust.md)
 for that boundary.
 

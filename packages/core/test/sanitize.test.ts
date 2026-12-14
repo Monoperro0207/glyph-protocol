@@ -209,3 +209,159 @@ test('sanitizing a sanitized multi-script payload reports modified:false', () =>
   assert.equal(second.report.modified, false)
   assert.deepEqual(second.value, first.value)
 })
+
+// --- Unpaired surrogates (spec/protocol.md §8.3, step 0) -------------------
+// Built with String.fromCharCode, so no lone surrogate exists in this file.
+
+const unit = (n: number): string => String.fromCharCode(n)
+const FFFD = cp(0xfffd)
+const hasLoneSurrogate = (s: string): boolean =>
+  /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s)
+const strippableIn = (s: string): number[] =>
+  [...s].map((c) => c.codePointAt(0) ?? 0).filter(inTable)
+
+test('unpaired surrogates become U+FFFD before stripping, so removal cannot join them (reported bypass)', () => {
+  // "Hi" + DB40 ZWSP DC49 DB40 RLO DC4E: removing U+200B and U+202E used to
+  // join the halves into the tag characters U+E0049 and U+E004E.
+  const text = `Hi${unit(0xdb40)}${cp(0x200b)}${unit(0xdc49)}${unit(0xdb40)}${cp(0x202e)}${unit(0xdc4e)}`
+  const first = sanitize({ text })
+  assert.deepEqual(first.value, { text: `Hi${FFFD}${FFFD}${FFFD}${FFFD}` })
+  assert.deepEqual(first.report.findings, [
+    { path: '/text', kind: 'bidi-override', count: 1 },
+    { path: '/text', kind: 'zero-width', count: 1 },
+  ])
+  const second = sanitize(first.value)
+  assert.equal(second.report.modified, false)
+  // What a consumer parses back from the wire carries no tag character.
+  const reparsed = JSON.parse(JSON.stringify(first.value)) as { text: string }
+  assert.deepEqual(strippableIn(reparsed.text), [])
+})
+
+test('unpaired surrogates: lone, reversed and next to a real pair; the pair is kept', () => {
+  const hi = unit(0xd800)
+  const lo = unit(0xdc00)
+  const smile = cp(0x1f600)
+  const { value, report } = sanitize([
+    `${lo}a${hi}`,
+    `${lo}${hi}`,
+    `${hi}${smile}`,
+    `${smile}${lo}`,
+  ])
+  assert.deepEqual(value, [
+    `${FFFD}a${FFFD}`,
+    `${FFFD}${FFFD}`,
+    `${FFFD}${smile}`,
+    `${smile}${FFFD}`,
+  ])
+  // The replacement is not a finding (Go's JSON decoder does it before
+  // Sanitize can see it).
+  assert.deepEqual(report, { modified: false, findings: [] })
+  // A well-formed pair that spells a strippable code point is that code point.
+  const tag = sanitize(`a${unit(0xdb40)}${unit(0xdc49)}b`)
+  assert.equal(tag.value, 'ab')
+  assert.deepEqual(tag.report.findings, [{ path: '', kind: 'unicode-tags', count: 1 }])
+})
+
+test('brute force: high and low halves around every strippable BMP code point', () => {
+  // Every high half with 16 spread-out low halves, and every low half with
+  // 16 spread-out high halves, around every strippable BMP code point c
+  // (4.3M triples; the full 1024 x 1024 x 131 grid takes over a minute and
+  // is run by the differential fuzz instead). One string per (c, first
+  // half): neighbouring triples cannot pair up (a low half followed by a
+  // high half is not a pair), so this equals sanitizing each triple alone.
+  const bmp: number[] = []
+  for (const [, lo, hi] of TABLE) for (let n = lo; n <= hi && n <= 0xffff; n++) bmp.push(n)
+  const kindOf = (n: number): Kind =>
+    (TABLE.find(([, lo, hi]) => n >= lo && n <= hi) as readonly [Kind, number, number])[0]
+  const spread = Array.from({ length: 16 }, (_, i) => Math.round((i * 0x3ff) / 15)) // 0 .. 0x3ff
+  const allHalves = Array.from({ length: 0x400 }, (_, i) => i)
+  const check = (label: string, triples: Array<[string, string]>, n: number): void => {
+    const s = triples.map(([h, l]) => `${h}${cp(n)}${l}`).join('')
+    const { value, report } = sanitize(s)
+    const out = value as string
+    if (out.length !== triples.length * 2 || out.replaceAll(FFFD, '') !== '') {
+      assert.fail(`${label} ${hex(n)}: output is not all U+FFFD`)
+    }
+    assert.deepEqual(report.findings, [{ path: '', kind: kindOf(n), count: triples.length }], label)
+    if (sanitize(out).report.modified) assert.fail(`${label} ${hex(n)}: second pass modified`)
+  }
+  for (const n of bmp) {
+    const byHigh: Array<[string, string]> = []
+    const byLow: Array<[string, string]> = []
+    for (const a of allHalves) {
+      for (const b of spread) {
+        byHigh.push([unit(0xd800 + a), unit(0xdc00 + b)])
+        byLow.push([unit(0xd800 + b), unit(0xdc00 + a)])
+      }
+    }
+    check('every high', byHigh, n)
+    check('every low', byLow, n)
+  }
+})
+
+test('object keys are made well-formed (not otherwise sanitized); on a collision the later key wins', () => {
+  const hi = unit(0xd800)
+  const lo = unit(0xdc00)
+  const input = { [`k${hi}`]: `a${cp(0x200b)}b`, [hi]: `x${cp(0x200b)}`, [lo]: `y${cp(0x00ad)}` }
+  const { value, report } = sanitize(input)
+  assert.deepEqual(value, { [`k${FFFD}`]: 'ab', [FFFD]: 'y' })
+  assert.deepEqual(report.findings, [
+    { path: `/k${FFFD}`, kind: 'zero-width', count: 1 },
+    { path: `/${FFFD}`, kind: 'zero-width', count: 1 },
+  ])
+  // Keys keep their other characters, invisible ones included (§8.3).
+  const zw = `a${cp(0x200b)}`
+  assert.deepEqual(sanitize({ [zw]: 'v' }).value, { [zw]: 'v' })
+})
+
+test('findings are sorted by path in code point order, not UTF-16 code unit order', () => {
+  const zw = `a${cp(0x200b)}b`
+  // U+FF76 < U+1F600 as code points, but D83D (first unit of U+1F600) <
+  // FF76 as code units. Same for U+FFFC against U+10000.
+  const { report } = sanitize({
+    [cp(0x1f600)]: zw,
+    [cp(0xff76)]: zw,
+    [`z${cp(0x10000)}`]: cp(0x200e),
+    [`z${cp(0xfffc)}`]: cp(0x200e),
+    [`z${cp(0xd7ff)}`]: cp(0x200e),
+    z: cp(0x200e),
+  })
+  assert.deepEqual(
+    report.findings.map((f) => f.path),
+    [
+      '/z',
+      `/z${cp(0xd7ff)}`,
+      `/z${cp(0xfffc)}`,
+      `/z${cp(0x10000)}`,
+      `/${cp(0xff76)}`,
+      `/${cp(0x1f600)}`,
+    ],
+  )
+})
+
+test('NFKC cannot produce a stripped code point in this runtime', () => {
+  // NFKC(s) = canonical composition of NFKD(s). If no code point outside the
+  // table has a compatibility decomposition containing a table code point,
+  // and no table code point is a canonical composite, then NFKC of text that
+  // has been through the strip passes contains nothing the passes would
+  // remove. This depends on the runtime's Unicode version (§8.3), so it is
+  // a tripwire: a future version adding such a mapping fails here.
+  for (let n = 0; n <= 0x10ffff; n++) {
+    if (n >= 0xd800 && n <= 0xdfff) continue
+    const c = cp(n)
+    if (inTable(n)) {
+      if (c.normalize('NFD') !== c) assert.fail(`${hex(n)} is a canonical composite`)
+      continue
+    }
+    const nfkd = c.normalize('NFKD')
+    if (nfkd !== c && strippableIn(nfkd).length > 0) {
+      assert.fail(
+        `${hex(n)} decomposes to a stripped code point (Unicode ${process.versions.unicode})`,
+      )
+    }
+    const nfkc = c.normalize('NFKC')
+    if (hasLoneSurrogate(nfkc) || strippableIn(nfkc).length > 0) {
+      assert.fail(`${hex(n)}: NFKC output has a stripped code point`)
+    }
+  }
+})

@@ -208,7 +208,8 @@ output as inert — is the subject of [`trust.md`](trust.md).
 ### 8.3 Inert data: sanitization
 
 Tool output is **data, never instructions**. Before delivery the server
-sanitizes every string in the payload (object keys are not altered): it
+sanitizes every string in the payload (object keys only get the
+well-formedness repair of step 0 below and are otherwise not altered): it
 removes every code point that renders as nothing — every Unicode
 `Default_Ignorable_Code_Point`, the interlinear annotation controls
 U+FFF9–FFFB, and C0/C1 control characters other than tab, line feed and
@@ -244,6 +245,36 @@ reserved default-ignorable ranges.
 
 Processing, per string:
 
+0. **Well-formedness.** Sanitization operates on Unicode scalar values.
+   Every unpaired surrogate (a code unit D800–DBFF not followed by one in
+   DC00–DFFF, or one in DC00–DFFF not preceded by one in D800–DBFF) is
+   replaced with U+FFFD; a high surrogate followed by a low surrogate is the
+   one supplementary code point the pair encodes. For JSON input the rule is
+   defined on the value as decoded from the JSON text, where an escape such
+   as `\uD800` that is not half of an escaped pair is an unpaired surrogate.
+   Where the runtime's strings can hold surrogates (ECMAScript strings,
+   Python `str`), `sanitize()` performs the replacement; where the JSON
+   decoder already performs it (Go's `encoding/json`), the sanitizer receives
+   the same value from the decoder. An implementation whose strings are byte
+   sequences replaces every byte that does not begin a well-formed UTF-8
+   sequence with U+FFFD (one per byte, as Go's `encoding/json` and a Go
+   `range` loop do). Object member names get the same replacement; if two
+   names in one object become equal, the member that comes later in the
+   object wins and the earlier one is dropped, as in a decoder that performs
+   the replacement itself.
+
+   The replacement is **not reported**: it produces no finding and does not
+   set `modified`. A decoder that replaces unpaired surrogates before the
+   sanitizer runs leaves nothing to count, so counting them would make the
+   report for the same JSON text differ between SDKs. A payload can
+   therefore differ from the tool's output (U+FFFD in place of unpaired
+   surrogates) while `modified` is `false`; `outputHash` commits to the
+   payload as delivered.
+
+   Step 0 exists because removal must not create code points: without it,
+   removing a character that sits between a high and a low surrogate joins
+   them into a supplementary code point (a tag character, or a variation
+   selector in E0100–E01EF) after the pass that would have removed it.
 1. For each kind in the order `unicode-tags`, `zero-width`, `bidi-override`,
    `control-char`: count the code points of the string that fall in that
    kind's ranges and remove them. A kind with a count of 0 produces no
@@ -253,10 +284,48 @@ Processing, per string:
    the pre-NFKC string whose individual NFKC form differs from themselves
    (at least 1).
 
-Counts are in code points, not bytes or UTF-16 units. Findings are sorted by
-`path`, then `kind`. The process is idempotent: sanitizing its own output
-reports `modified: false`. Removal happens before NFKC on purpose: NFKC maps
-U+3164 and U+FFA0 to U+1160, which is itself an invisible filler.
+Counts are in code points (after step 0), not bytes or UTF-16 units.
+Findings are sorted by `path` in Unicode code point order (equivalently, by
+the UTF-8 bytes of the path), then by `kind`. This is **not** the UTF-16
+code-unit order that ECMAScript's `<` and JCS (§8.1) use for object keys:
+UTF-16 puts U+10000 and above before U+E000–FFFF, so an implementation in a
+UTF-16 language must compare paths by code point explicitly. Removal happens
+before NFKC on purpose: NFKC maps U+3164 and U+FFA0 to U+1160, which is
+itself an invisible filler.
+
+What is guaranteed:
+
+- **Identical across SDKs, whatever their Unicode version:** step 0, the
+  strip table and the step 1 findings, for any JSON text whose object member
+  names are unique as written (RFC 8259 recommends this; I-JSON, RFC 7493,
+  requires it). With duplicate member names, JSON parsers already disagree on
+  what the object holds, and step 0 can then keep different members.
+- **NFKC follows the implementation's Unicode version.** Implementations do
+  not pin NFKC tables. The output, and the presence and `count` of the
+  `nfkc-normalized` finding, may therefore differ between SDKs for code
+  points that were assigned, or given a decomposition mapping, after the
+  oldest Unicode version among the runtimes involved. For example, runtimes
+  with Unicode 17.0 data (Node.js 22) fold U+A7F1 and U+1CCD6–1CCF9, while
+  Python 3.13 (Unicode 15.1) and Go's `golang.org/x/text` (Unicode 15.0) leave
+  them unchanged. Verification is unaffected: the receipt's `inspectionHash`
+  and `outputHash` commit to the report and payload the server actually sent,
+  so a consumer checks them against the envelope, not against its own re-run
+  of `sanitize()`.
+- **Removal cannot create a removable code point.** After step 0 a string is
+  a sequence of scalar values; removing whole code points leaves a
+  subsequence of them, so after step 1 no code point of the table remains.
+- **NFKC does not reintroduce one** in the reference runtime: no code point
+  outside the table has a compatibility decomposition that contains a table
+  code point, and no table code point is a canonical composite, so NFKC of
+  text without table code points has none either. This is a property of the
+  Unicode data, not of the algorithm, and the reference test suite checks it
+  over every code point, so that a future Unicode version adding such a
+  mapping fails a test instead of reopening the hole.
+- **Re-sanitizing in the same implementation** reports `modified: false`:
+  the output is well-formed, holds no table code point (previous two
+  points), and NFKC is idempotent. Re-sanitizing in an SDK with a different
+  Unicode version can report `nfkc-normalized` for the code points described
+  above.
 
 Known effects on legitimate text, accepted because none of them changes which
 visible characters reach the model: emoji presentation selectors (U+FE0F)
@@ -269,7 +338,10 @@ punctuation and ligatures) to their plain equivalents.
 
 The shared vectors in
 [`canonical/sanitize-vectors.json`](canonical/sanitize-vectors.json) exercise
-the first and last code point of every range.
+the first and last code point of every range, step 0 (inputs carrying
+unpaired surrogates as JSON `\udXXX` escapes, which each SDK reads with its
+own JSON decoder) and the code-point order of paths. They contain only code
+points whose NFKC form is the same in every supported Unicode version.
 
 ## 9. Schemas
 
