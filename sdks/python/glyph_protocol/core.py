@@ -76,14 +76,63 @@ def fingerprint_key(public_key_hex: str) -> str:
 # Mirrors @glyphp/core `sanitize()`. The same Unicode categories are removed
 # in the same order so the inspection report is byte-identical across SDKs.
 
-# Tag block U+E0000–U+E007F.
-_TAG_RE = re.compile(r"[\U000E0000-\U000E007F]")
-# Zero-width: ZWSP, ZWNJ, ZWJ, WJ, BOM/ZWNBSP.
-_ZERO_WIDTH_RE = re.compile(r"[​-‍⁠﻿]")
-# Bidirectional overrides.
-_BIDI_RE = re.compile(r"[‪-‮⁦-⁩]")
-# C0 (excluding tab/lf/cr) + C1 controls.
-_CTRL_RE = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]")
+# Every Unicode Default_Ignorable_Code_Point plus U+FFF9-FFFB, as a fixed
+# explicit list (deliberately NOT derived from `unicodedata`, whose tables
+# vary by Python version). Built from numeric code points so this source
+# contains none of the invisible characters it strips.
+_STRIP_CLASSES: tuple[tuple[str, tuple[tuple[int, int], ...]], ...] = (
+    # Tag block.
+    ("unicode-tags", ((0xE0000, 0xE007F),)),
+    # Zero-width / invisible format / filler / variation selectors:
+    # soft hyphen, CGJ, Hangul fillers, Khmer inherent vowels, Mongolian
+    # selectors, ZWSP/ZWNJ/ZWJ, word joiner and invisible operators,
+    # deprecated format chars, Hangul filler U+3164, VS1-16, BOM,
+    # halfwidth Hangul filler, specials, shorthand/musical format controls,
+    # and the unassigned default-ignorable tail E0080-E0FFF (incl. VS17-256).
+    (
+        "zero-width",
+        (
+            (0x00AD, 0x00AD),
+            (0x034F, 0x034F),
+            (0x115F, 0x1160),
+            (0x17B4, 0x17B5),
+            (0x180B, 0x180F),
+            (0x200B, 0x200D),
+            (0x2060, 0x2065),
+            (0x206A, 0x206F),
+            (0x3164, 0x3164),
+            (0xFE00, 0xFE0F),
+            (0xFEFF, 0xFEFF),
+            (0xFFA0, 0xFFA0),
+            (0xFFF0, 0xFFFB),
+            (0x1BCA0, 0x1BCA3),
+            (0x1D173, 0x1D17A),
+            (0xE0080, 0xE0FFF),
+        ),
+    ),
+    # Bidirectional marks, embeddings, overrides and isolates.
+    (
+        "bidi-override",
+        ((0x061C, 0x061C), (0x200E, 0x200F), (0x202A, 0x202E), (0x2066, 0x2069)),
+    ),
+    # C0 (excluding tab/lf/cr) + DEL + C1 controls.
+    (
+        "control-char",
+        ((0x00, 0x08), (0x0B, 0x0C), (0x0E, 0x1F), (0x7F, 0x9F)),
+    ),
+)
+
+
+def _build_regex(ranges: tuple[tuple[int, int], ...]) -> re.Pattern[str]:
+    body = "".join(
+        f"\\U{lo:08X}" if lo == hi else f"\\U{lo:08X}-\\U{hi:08X}" for lo, hi in ranges
+    )
+    return re.compile(f"[{body}]")
+
+
+_STRIP_REGEXES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (kind, _build_regex(ranges)) for kind, ranges in _STRIP_CLASSES
+)
 
 
 def _escape_path_token(token: str) -> str:
@@ -93,20 +142,19 @@ def _escape_path_token(token: str) -> str:
 def _sanitize_string(s: str, path: str) -> tuple[str, list[dict]]:
     findings: list[dict] = []
 
-    def strip(pattern: re.Pattern[str], kind: str, text: str) -> str:
-        count = sum(len(m.group(0)) for m in pattern.finditer(text))
+    out = s
+    for kind, pattern in _STRIP_REGEXES:
+        count = len(pattern.findall(out))
         if count:
             findings.append({"path": path, "kind": kind, "count": count})
-            return pattern.sub("", text)
-        return text
-
-    out = strip(_TAG_RE, "unicode-tags", s)
-    out = strip(_ZERO_WIDTH_RE, "zero-width", out)
-    out = strip(_BIDI_RE, "bidi-override", out)
-    out = strip(_CTRL_RE, "control-char", out)
+            out = pattern.sub("", out)
     nfkc = unicodedata.normalize("NFKC", out)
     if nfkc != out:
-        findings.append({"path": path, "kind": "nfkc-normalized", "count": 1})
+        # Same rule as the reference: code points that change under NFKC,
+        # falling back to 1 (e.g. when only a cross-code-point composition
+        # changed the string).
+        changed = sum(1 for ch in out if unicodedata.normalize("NFKC", ch) != ch)
+        findings.append({"path": path, "kind": "nfkc-normalized", "count": changed or 1})
         out = nfkc
     return out, findings
 
