@@ -57,6 +57,10 @@ pnpm --filter 07-resilient-update test   # the assertions behind it
    satisfies the operator's `AutoPromotionPolicy`. The **default promotes
    nothing** — every update waits for an explicit `approveCard()`. Here the
    operator opts in to audited breaking changes (`{ allowBreaking: true }`).
+   That flag covers breaking changes only: an update that rewrites descriptive
+   text the model reads (`intent`, `examples`, `failureModes`, `tags`, `name`)
+   also needs `allowReviewChanges`, so a poisoned tool description is never
+   re-pinned just because the schema did not move.
 5. **tamper rejection** — a forged/altered card fails signature verification and
    is **never promoted, no matter how permissive the policy is.** The gate holds.
 

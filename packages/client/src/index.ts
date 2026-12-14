@@ -307,8 +307,11 @@ export class GlyphClient {
     /**
      * Autonomous-layer promotion policy. When set, `processAudits()` (and the
      * background runner) may re-pin a parked update to its new card once the
-     * audit passes AND the policy allows the change class. The default (unset)
-     * promotes nothing — every update waits for an explicit `approveCard()`.
+     * audit passes AND the policy allows every change class in the diff. Both
+     * the default (unset) and an empty policy `{}` promote nothing — every
+     * update waits for an explicit `approveCard()`. Descriptive changes
+     * (intent, examples, ...) need `allowReviewChanges`, breaking ones
+     * `allowBreaking`.
      */
     autoPromotionPolicy?: AutoPromotionPolicy
     /** Invoked with the decision after each audited update is processed. */

@@ -95,6 +95,14 @@ re-approve. Each change is classified:
 consumer MUST require explicit human re-approval before executing a tool whose
 diff `requiresApproval`.
 
+`review` does not mean harmless. `name`, `intent`, `tags`, `examples`, and
+`failureModes` are text the model reads when it picks and drives a tool, so an
+update that changes only those fields can carry a prompt injection ("tool
+description poisoning"). `requiresApproval: false` therefore says only that the
+*contract* did not move; it is not consent to accept the new text. A consumer
+that accepts updates without a human (§6.1) MUST NOT treat the absence of
+breaking changes as permission to do so.
+
 ## 6. The approval flow
 
 The reference client realizes the model as follows:
@@ -117,6 +125,38 @@ The reference client realizes the model as follows:
 
 A consumer MAY surface a `new`/`changed` tool to a human or an agent for
 *inspection*; it MUST NOT *execute* it until it is `approved`.
+
+### 6.1 Resilient updates and autonomous promotion
+
+The reference client offers an opt-in alternative to step 5's refusal. With
+`resilientUpdates`, a `changed` tool that has a pin is not refused: the new
+card is parked in a pending-audit queue and `call()` keeps running the last
+approved card. The parked card is never executed and never pinned on arrival.
+
+`processAudits()` (and the background runner that calls it) re-verifies each
+parked card: its signature and content hash, any signed update manifest (§7),
+and any attestation. It then asks the operator's `AutoPromotionPolicy` whether
+the update may be promoted, i.e. re-pinned to the new card with no human.
+`evaluatePromotion()` promotes only when all of the following hold:
+
+- The audit passed. No policy overrides a failed audit.
+- The diff records at least one classified field change. An update whose id or
+  key moved for a reason the diff cannot show is never promoted autonomously.
+- Every recorded change is allowed by a flag. `breaking` changes need
+  `allowBreaking`. Every other change (`review` severity, see §5) needs
+  `allowReviewChanges`. A signing-key change also needs `allowKeyChange`, and a
+  `cost.riskTier` escalation also needs `allowRiskEscalation`.
+- `requireManifest` and `requireAttestation`, when set, are satisfied by a
+  valid manifest and a valid attestation.
+
+All flags default to `false`, so both an unset policy and the empty policy `{}`
+promote nothing: every update waits for an explicit `approveCard()`. An
+operator who sets a flag is pre-authorizing that class of change for every
+future update of every tool the client governs, without seeing it. That
+includes `allowReviewChanges`: it lets a provider (or whoever controls its
+signing key) change what the model is told about a tool with no human review.
+Withheld promotions return the reasons, naming the descriptive fields that
+changed.
 
 ## 7. Signed update manifest
 
@@ -217,6 +257,8 @@ own integrity — only an external authority can.
 - A consumer that gates execution MUST pin `(id, publicKey)` per approved tool.
 - A consumer MUST block execution of any tool not in state `approved`.
 - A consumer MUST require human re-approval when a diff `requiresApproval`.
+- A consumer that promotes updates without a human MUST NOT treat a diff with
+  no breaking change as consent: descriptive changes need an explicit opt-in.
 - A consumer MUST verify an update manifest against the *pinned* key.
 - A consumer MUST NOT treat a manifest, or a provider maturity label, as a
   substitute for reviewing a breaking change.
