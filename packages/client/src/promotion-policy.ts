@@ -34,8 +34,10 @@ export interface AutoPromotionPolicy {
   /** Allow promoting a change the diff marks as breaking. Default false. */
   allowBreaking?: boolean
   /**
-   * Allow a riskTier escalation (e.g. safe → caution → danger). `cost.riskTier`
-   * is a breaking field, so an escalation also needs `allowBreaking`. Default false.
+   * Allow a riskTier escalation (e.g. safe → caution → danger). A move to a
+   * tier other than `safe`, `caution` or `danger` (including a missing one)
+   * counts as an escalation. `cost.riskTier` is a breaking field, so an
+   * escalation also needs `allowBreaking`. Default false.
    */
   allowRiskEscalation?: boolean
   /** Allow a signing-key change. Default false. */
@@ -51,13 +53,29 @@ export interface AuditDecision {
   reasons: string[]
 }
 
-const RISK_ORDER: Record<string, number> = { safe: 0, caution: 1, danger: 2 }
+const RISK_ORDER: Readonly<Record<string, number>> = { safe: 0, caution: 1, danger: 2 }
 
-/** True when the riskTier change moves to a strictly higher tier. */
+/**
+ * The rank of a `cost.riskTier` value: 0 `safe`, 1 `caution`, 2 `danger`.
+ * Anything else (a different case such as `'Danger'`, an unknown tier such as
+ * `'critical'`, a missing tier, a non-string) ranks as the highest risk,
+ * above `danger`, so an unrecognized tier is never treated as harmless.
+ * Internal: shared with the client's attestation gate.
+ */
+export function riskTierRank(tier: unknown): number {
+  return typeof tier === 'string' && Object.hasOwn(RISK_ORDER, tier)
+    ? (RISK_ORDER[tier] as number)
+    : Number.POSITIVE_INFINITY
+}
+
+/**
+ * True when the riskTier change moves to a higher tier. A move to an
+ * unrecognized tier counts as an escalation unless the value did not change.
+ */
 function isRiskEscalation(before: unknown, after: unknown): boolean {
-  const b = RISK_ORDER[String(before)] ?? 0
-  const a = RISK_ORDER[String(after)] ?? 0
-  return a > b
+  const a = riskTierRank(after)
+  if (a === Number.POSITIVE_INFINITY) return after !== before
+  return a > riskTierRank(before)
 }
 
 /**

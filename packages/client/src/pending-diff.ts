@@ -20,11 +20,18 @@ type CanonicalContent = Parameters<typeof computeGlyphId>[0]
  * Both sides are hashed from content, so a card whose claimed `id` does not
  * match its content cannot make the check pass. Fields outside the id (such as
  * `publicKey`) never contribute; key changes are judged by `keyChanged`.
+ *
+ * Paths are walked over own properties only. A recorded field with a
+ * `__proto__`, `constructor` or `prototype` segment (or an empty one) is never
+ * replayed: the diff is then reported as not explaining the change, and
+ * nothing is read or written through a prototype.
  */
 export function diffExplainsContent(before: GlyphCard, after: GlyphCard, diff: CardDiff): boolean {
   const replayed = structuredClone(before) as unknown as Record<string, unknown>
   for (const change of diff.changes) {
-    setPath(replayed, change.field.split('.'), getPath(after, change.field.split('.')))
+    const path = typeof change.field === 'string' ? change.field.split('.') : []
+    if (path.length === 0 || !path.every(isSafeSegment)) return false
+    setPath(replayed, path, getPath(after, path))
   }
   return (
     computeGlyphId(replayed as unknown as CanonicalContent) ===
@@ -32,25 +39,51 @@ export function diffExplainsContent(before: GlyphCard, after: GlyphCard, diff: C
   )
 }
 
+const UNSAFE_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function isSafeSegment(key: string): boolean {
+  return key.length > 0 && !UNSAFE_SEGMENTS.has(key)
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object'
+}
+
+/** Reads `path` through own properties only; an absent own key reads as undefined. */
 function getPath(value: unknown, path: string[]): unknown {
   let cur = value
   for (const key of path) {
-    if (cur === null || typeof cur !== 'object') return undefined
-    cur = (cur as Record<string, unknown>)[key]
+    if (!isObject(cur) || !Object.hasOwn(cur, key)) return undefined
+    cur = cur[key]
   }
   return structuredClone(cur)
 }
 
+/**
+ * Writes `value` at `path` as own data properties (`undefined` deletes the
+ * key). A missing or non-object intermediate is replaced by a fresh object.
+ * Callers have already refused unsafe segments; defining the properties
+ * rather than assigning them keeps a write from ever reaching a setter.
+ */
 function setPath(target: Record<string, unknown>, path: string[], value: unknown): void {
   let cur = target
   for (const key of path.slice(0, -1)) {
-    const next = cur[key]
-    if (next === null || typeof next !== 'object' || Array.isArray(next)) cur[key] = {}
+    const next = Object.hasOwn(cur, key) ? cur[key] : undefined
+    if (!isObject(next) || Array.isArray(next)) defineOwn(cur, key, {})
     cur = cur[key] as Record<string, unknown>
   }
   const last = path[path.length - 1]
   if (value === undefined) delete cur[last]
-  else cur[last] = value
+  else defineOwn(cur, last, value)
+}
+
+function defineOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  })
 }
 
 /** The result of re-checking a parked update against the current pin. */

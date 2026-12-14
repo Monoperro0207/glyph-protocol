@@ -3,6 +3,7 @@ import type { AttestationVerifier } from '@glyphp/core'
 import {
   AttestationVerifierRegistry,
   canonicalHash,
+  computeGlyphId,
   verifyReceipt as coreVerifyReceipt,
   diffCards,
   verifyGlyph,
@@ -29,7 +30,7 @@ import { MemoryPendingAuditQueue } from './audit-queue.js'
 import { checkPendingDiff, diffExplainsContent } from './pending-diff.js'
 import type { PinStore } from './pins.js'
 import type { AuditDecision, AutoPromotionPolicy } from './promotion-policy.js'
-import { evaluatePromotion } from './promotion-policy.js'
+import { evaluatePromotion, riskTierRank } from './promotion-policy.js'
 import { ProviderTrustResolver } from './trust.js'
 
 export type { CardDiff, Pin, UpdateManifest } from '@glyphp/types'
@@ -294,7 +295,10 @@ export class GlyphClient {
      * Attestation verification policy. Controls whether tools must carry a
      * valid external attestation (Sigstore, SLSA, etc.) before execution.
      * - `'none'` (default): no attestation required — fully backward compatible.
-     * - `'danger'`: only tools with `riskTier: 'danger'` must have a valid attestation.
+     * - `'danger'`: only tools with `riskTier: 'danger'` must have a valid
+     *   attestation. A tier other than `'safe'` or `'caution'` (unknown,
+     *   differently cased, or missing) counts as `'danger'`. With a PinStore,
+     *   the pinned card's tier is used.
      * - `'all'`: every tool must have a valid attestation.
      */
     requireAttestation?: 'none' | 'danger' | 'all'
@@ -500,6 +504,11 @@ export class GlyphClient {
    * Compares a card against the PinStore. Does not throw — returns the status
    * ('new' | 'unchanged' | 'changed') plus, for a changed card, a diff to
    * triage. Use it to drive a review-then-approve flow.
+   *
+   * A card is `unchanged` only when its id and publicKey match the pin AND its
+   * content hashes to that id. A card that claims the pinned id over other
+   * content (possible for an unsigned card, which nothing else checks) is
+   * reported as `changed`, with the diff showing what differs from the pin.
    */
   async inspectCard(card: GlyphCard): Promise<CardInspection> {
     const pin = await this.requirePins().get(card.name)
@@ -507,7 +516,11 @@ export class GlyphClient {
     // A revocation dominates: a revoked tool is blocked regardless of whether
     // its card still matches.
     if (pin.revokedAt) return { status: 'revoked', pin }
-    if (pin.card.id === card.id && pin.card.publicKey === card.publicKey) {
+    if (
+      pin.card.id === card.id &&
+      pin.card.publicKey === card.publicKey &&
+      contentMatchesId(card)
+    ) {
       return { status: 'unchanged', pin }
     }
     return { status: 'changed', pin, diff: diffCards(pin.card, card) }
@@ -713,14 +726,13 @@ export class GlyphClient {
   /**
    * Trust gate for call(): when trust is enabled, the provider must be
    * known to the trust registry and the card's signing key must be in the
-   * provider's trusted set.
+   * provider's trusted set. With a PinStore, the pinned card is judged (see
+   * {@link policyCard}).
    */
   private async enforceTrust(name: string): Promise<void> {
     if (!this.trustEnabled) return
 
-    let card = this.cardCache.get(name)
-    if (!card) card = await this.getCard(name)
-
+    const card = await this.policyCard(name)
     const provider = card.provider
     const resolver = this.trustResolver ?? new ProviderTrustResolver({})
 
@@ -737,6 +749,36 @@ export class GlyphClient {
   }
 
   /**
+   * Fetches the card the call() gates judge (session cache first). Its name
+   * must match and its content must hash to its id, signed or not: a signed
+   * card was fully verified by getCard(), and an unsigned one is otherwise
+   * unchecked, so this is what stops a card that claims one id over other
+   * content (e.g. a lowered riskTier under the pinned id).
+   */
+  private async fetchGateCard(name: string): Promise<GlyphCard> {
+    const card = this.cardCache.get(name) ?? (await this.getCard(name))
+    if (card.name !== name || !contentMatchesId(card)) {
+      throw new GlyphVerificationError(`Card "${name}"`)
+    }
+    return card
+  }
+
+  /**
+   * The card the trust and attestation gates judge. With a PinStore it is the
+   * pinned card: ensureApproved() has just checked the served card against it,
+   * and it is what call() runs (receipts are verified against it), including
+   * while an unaudited update is parked under `resilientUpdates`. Without a
+   * PinStore it is the fetched card, checked by {@link fetchGateCard}.
+   */
+  private async policyCard(name: string): Promise<GlyphCard> {
+    if (!this.pins) return this.fetchGateCard(name)
+    const pin = await this.pins.get(name)
+    if (!pin) throw new GlyphNotApprovedError(name, 'new')
+    if (pin.revokedAt) throw new GlyphRevokedError(name, pin.revokeReason)
+    return pin.card
+  }
+
+  /**
    * Pin gate for call(): with a PinStore configured, a tool must have a pin
    * that still matches its current card. A new tool throws
    * GlyphNotApprovedError. A changed tool throws (or, with resilientUpdates,
@@ -746,9 +788,7 @@ export class GlyphClient {
    */
   private async ensureApproved(name: string): Promise<void> {
     if (!this.pins) return
-    let card = this.cardCache.get(name)
-    if (!card) card = await this.getCard(name)
-    if (card.name !== name) throw new GlyphVerificationError(`Card "${name}"`)
+    const card = await this.fetchGateCard(name)
     const inspection = await this.inspectCard(card)
     if (inspection.status === 'unchanged') return
     if (inspection.status === 'revoked') {
@@ -776,12 +816,18 @@ export class GlyphClient {
     // escalation, schema changes — always require explicit re-approval.
     // The diff must also explain the whole content change: a key diffCards
     // does not classify (e.g. a new `cost.note`) changes the id without being
-    // recorded, and must never ride along as "review-only".
+    // recorded, and must never ride along as "review-only". And the new card
+    // must carry a signature that verifies: getCard() lets an unsigned card
+    // through, and anyone can rewrite `intent`, recompute the id and keep the
+    // pinned publicKey without the private key. An unsigned change falls
+    // through to the gate below (parked or refused), like any other change.
     if (
       this.autoApproveReviewChanges &&
       inspection.status === 'changed' &&
       inspection.diff &&
-      !inspection.diff.requiresApproval
+      !inspection.diff.requiresApproval &&
+      card.signature &&
+      verifyGlyph(card)
     ) {
       if (inspection.pin && diffExplainsContent(inspection.pin.card, card, inspection.diff)) {
         const updated: Pin = { ...inspection.pin, card, approvedAt: new Date().toISOString() }
@@ -894,10 +940,11 @@ export class GlyphClient {
 
   /**
    * Pins `card`, the exact snapshot the audit judged, provided nothing it was
-   * judged on moved while the audit ran. Returns the reason when it does not
-   * promote. Both re-reads happen before the write with no await in between,
-   * so within this process nothing can interleave between the last check and
-   * `pins.set()`. (The PinStore interface has no compare-and-set, so a write
+   * judged on moved while the audit ran: the queue still holds that card and
+   * the pin record is unchanged in every field. Returns the reason when it does
+   * not promote. Both re-reads happen before the write with no await in
+   * between, so within this process nothing can interleave between the last
+   * check and `pins.set()`. (The PinStore interface has no compare-and-set, so a write
    * from another process sharing a FilePinStore can still race the write.)
    */
   private async promoteAudited(
@@ -916,16 +963,19 @@ export class GlyphClient {
     if (!current || canonicalHash(current.newCard) !== canonicalHash(card)) {
       return 'the parked update changed while it was being audited; it needs its own audit'
     }
-    // The pin must still be the base the audit diffed against. A human
-    // approval (or revocation) made meanwhile wins over the automation.
+    // The pin must still be exactly the record the audit judged against —
+    // card, approvedAt, revokedAt and every other field. A human approval,
+    // revocation, or revoke-then-reinstate made meanwhile (even one that
+    // restores the same card) wins over the automation: a fresh audit would
+    // see a newer approvedAt and refuse the update.
     const pin = await pins.get(toolName)
-    if (
-      !pin ||
-      pin.revokedAt ||
-      pin.card.id !== basePin.card.id ||
-      pin.card.publicKey !== basePin.card.publicKey
-    ) {
+    if (!pin || pin.revokedAt || canonicalHash(pin) !== canonicalHash(basePin)) {
       return 'the pin changed while the update was being audited; a human decision supersedes the audit'
+    }
+    // Defense in depth: the audit already failed an unsigned or invalid card,
+    // but nothing automatic may pin a card whose signature does not verify.
+    if (!card.signature || !verifyGlyph(card)) {
+      return 'the audited card does not carry a valid signature'
     }
     await pins.set({ toolName, approvedAt: new Date().toISOString(), card })
     // Drop the entry only if it still holds the promoted card.
@@ -1034,19 +1084,21 @@ export class GlyphClient {
   /**
    * Attestation gate for call(): when requireAttestation is not 'none',
    * validates that the card carries a verifiable external attestation
-   * before execution. The policy controls which risk tiers require it.
+   * before execution. The policy controls which risk tiers require it:
+   * under `'danger'`, a tier other than `safe` or `caution` (an unknown or
+   * missing one included) counts as `danger`. With a PinStore, the pinned card
+   * is judged (see {@link policyCard}).
    */
   private async ensureAttested(name: string): Promise<void> {
     if (this.requireAttestation === 'none') return
 
-    let card = this.cardCache.get(name)
-    if (!card) card = await this.getCard(name)
-    if (card.name !== name) throw new GlyphVerificationError(`Card "${name}"`)
+    const card = await this.policyCard(name)
 
     // Determine whether attestation is required for this tool
     const required =
       this.requireAttestation === 'all' ||
-      (this.requireAttestation === 'danger' && card.cost.riskTier === 'danger')
+      (this.requireAttestation === 'danger' &&
+        riskTierRank(card.cost?.riskTier) >= riskTierRank('danger'))
 
     if (!required) return
 
@@ -1117,5 +1169,14 @@ export class GlyphClient {
       throw new Error(`POST ${path} failed: ${res.status} — ${text}`)
     }
     return res.json() as Promise<T>
+  }
+}
+
+/** True when the card's canonical content hashes to its claimed id. */
+function contentMatchesId(card: GlyphCard): boolean {
+  try {
+    return computeGlyphId(card) === card.id
+  } catch {
+    return false
   }
 }

@@ -130,9 +130,17 @@ The reference client realizes the model as follows:
    before any card is fetched. (It cannot see a key swap; the lexicon carries
    no `publicKey`.)
 2. **Fetch.** `getCard()` retrieves the rich card and verifies its signature.
-   A present-but-invalid signature is rejected outright.
+   A present-but-invalid signature is rejected outright. A card without a
+   signature (for example a depth-stripped one) is returned, but before the
+   `call()` gates judge a fetched card its content MUST hash to its `id`, signed
+   or not; a mismatch is rejected with `GlyphVerificationError`. Without this,
+   an unsigned card could claim the pinned id over other content, such as a
+   lower `cost.riskTier`.
 3. **Inspect.** `inspectCard()` returns `new`, `unchanged`, or `changed`, with
-   a `diff` for a changed card. It never throws — it reports.
+   a `diff` for a changed card. It never throws — it reports. A card is
+   `unchanged` only when `(id, publicKey)` match the pin and its content hashes
+   to that id; a card that claims the pinned id over other content is
+   `changed`.
 4. **Approve.** For a `new` or `changed` tool, a human reviews the card (and,
    for `changed`, the diff). `approveCard()` re-verifies the signature and
    writes the pin. This is the only step that grants trust. `approveCard()` and
@@ -146,8 +154,21 @@ The reference client realizes the model as follows:
    This includes a `changed` tool whose diff is review-only, with or without
    `secureMode`. The one exception is the consumer opt-in
    `autoApproveReviewChanges: true`: `call()` then re-pins a review-only change
-   on its own and runs the new card. Breaking changes, and changes the diff
-   does not fully explain (§5), are never re-pinned this way.
+   on its own and runs the new card. Breaking changes, changes the diff
+   does not fully explain (§5), and cards without a signature that verifies
+   are never re-pinned this way. An unsigned change is gated like any other
+   change (refused, or parked under §6.1). Trust-on-first-use (`tofu`) likewise
+   pins a new tool only when its signature verifies.
+
+   With a pin store, the provider-trust and attestation gates judge the
+   **pinned** card, the one `call()` runs and verifies receipts against, never
+   a freshly fetched or parked card. Under `requireAttestation: 'danger'`, a
+   `cost.riskTier` other than `safe` or `caution` (an unknown value, another
+   letter case, or none) counts as `danger`.
+
+   No automatic path (`tofu`, `autoApproveReviewChanges`, autonomous
+   promotion in §6.1) pins a card unless it carries a signature that
+   verifies. `approveCard()`, the human step, requires one too.
 
 A consumer MAY surface a `new`/`changed` tool to a human or an agent for
 *inspection*; it MUST NOT *execute* it until it is `approved`.
@@ -195,7 +216,10 @@ when all of the following hold:
 - Every recorded change is allowed by a flag. `breaking` changes need
   `allowBreaking`. Every other change (`review` severity, see §5) needs
   `allowReviewChanges`. A signing-key change also needs `allowKeyChange`, and a
-  `cost.riskTier` escalation also needs `allowRiskEscalation`.
+  `cost.riskTier` escalation also needs `allowRiskEscalation`. A move to a
+  tier other than `safe`, `caution` or `danger` (an unknown value, another
+  letter case, or none) is treated as the highest risk, so it counts as an
+  escalation.
 - `requireManifest` and `requireAttestation`, when set, are satisfied by a
   valid manifest and a valid attestation.
 
@@ -212,9 +236,11 @@ The promotion writes the exact card snapshot the audit judged, never a fresh
 read of the queue. Immediately before the write the client re-reads the queue
 entry and the pin, and promotes only if the entry still holds that card (same
 canonical content, including `publicKey` and `signature`; the id alone excludes
-the key) and the pin is still the base the audit diffed against (same `id` and
-`publicKey`, not revoked). An update parked or an approval made while the audit
-ran therefore never rides on, or is overwritten by, that audit. The PinStore
+the key) and the pin is still the exact record the audit judged against (the
+whole pin, including `approvedAt` and `revokedAt`, and not revoked). An update
+parked, or an approval, revocation or revoke-then-reinstate made while the
+audit ran, therefore never rides on, or is overwritten by, that audit. The
+promoted card's signature is also re-verified right before the write. The PinStore
 interface has no compare-and-set, so a write from another process sharing the
 store can still race the final write; `FilePinStore` is documented as
 single-writer.
@@ -330,6 +356,10 @@ own integrity — only an external authority can.
   and MUST promote only the card it judged, onto the pin it judged against.
 - A consumer MUST NOT treat a change as review-only unless the recorded field
   changes explain the whole id change.
+- A consumer MUST NOT pin a card without a human unless its signature
+  verifies, and MUST NOT treat a fetched card as matching its pin unless its
+  content hashes to the pinned id.
+- A consumer MUST treat an unrecognized `cost.riskTier` as the highest risk.
 - A consumer MUST verify an update manifest against the *pinned* key.
 - A consumer MUST NOT treat a manifest, or a provider maturity label, as a
   substitute for reviewing a breaking change.
