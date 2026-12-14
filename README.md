@@ -70,7 +70,7 @@ step to the source lines that implement it. Download it and open it in a browser
 
 Python and Go cover protocol verification/client use. TypeScript-only SDK features
 currently include Provider Trust Resolver policy gates, attestation verifier
-plugins, `GlyphServer`, and experimental FROST signing.
+plugins, and `GlyphServer`.
 
 All SDKs are tested against the **canonical test vectors** under
 [`spec/canonical/`](spec/canonical/), so a card canonicalised, hashed,
@@ -364,7 +364,9 @@ accident.
 
 **Diffing.** `diffCards()` (from `@glyphp/core`) classifies how two cards
 differ — `breaking` (cost/risk, schemas, provider, key) vs `review` (intent,
-tags, examples). The CLI wraps it: `glyph diff-card <old> <new>` exits
+tags, examples). By default `call()` refuses a descriptive-only change too;
+`autoApproveReviewChanges: true` is the opt-in to re-pin those without a human.
+The CLI wraps it: `glyph diff-card <old> <new>` exits
 non-zero on a breaking change, so CI can gate un-reviewed updates.
 
 **Operating from the CLI.** Day-2 ops happen with `glyph`:
@@ -497,7 +499,9 @@ The wire protocol is documented in [`spec/`](spec):
   [RFC-0004 — Import Clients](spec/rfcs/RFC-0004-import-clients.md),
   [RFC-0005 — Receipt Call IDs](spec/rfcs/RFC-0005-receipt-callid.md),
   [RFC-0006 — FROST Multisig](spec/rfcs/RFC-0006-frost-multisig.md),
-  [RFC-0007 — Keyless Signing](spec/rfcs/RFC-0007-keyless-signing.md).
+  [RFC-0007 — Keyless Signing](spec/rfcs/RFC-0007-keyless-signing.md),
+  [RFC-0008 — Execution Attestation](spec/rfcs/RFC-0008-execution-attestation.md),
+  [RFC-0009 — Publisher Identity](spec/rfcs/RFC-0009-publisher-identity.md) (draft).
 
 ## Project documentation
 

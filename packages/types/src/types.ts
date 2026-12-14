@@ -216,7 +216,7 @@ export interface Sanitization {
  * One field that differs between an approved card and a newly seen one, with
  * a triage severity. `field` is a name or dotted path (e.g. "cost.riskTier").
  * `breaking` — a contract/security-relevant change that must not be trusted
- * without human re-approval. `review` — descriptive, worth a look, not a gate.
+ * without human re-approval. `review` — descriptive: the contract did not move, but text the model reads did; the reference client gates it unless the consumer opts in (`autoApproveReviewChanges`).
  */
 export interface CardFieldChange {
   field: string

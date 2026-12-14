@@ -133,7 +133,7 @@ boundary it cannot cross — see §6 "Out of scope".
 | A caller without scopes invokes a privileged glyph | RFC-0002: `requiredScopes` on the card + `policy: PolicyResolver` + `403 INSUFFICIENT_SCOPE` when missing. Scope is canonical card content, so a policy change forces consumer re-approval. |
 | A confirmation token grants additional privileges beyond the bound call | The token is bound to `(glyphName, canonicalHash(input), expiresAt)`; using it for a different glyph or different input yields `403 INVALID_CONFIRMATION`. |
 | A revoked tool keeps running on the consumer | `Pin.revokedAt` blocks execution even if the card still matches; clearing the revocation requires a deliberate re-approval. |
-| An attacker confuses the consumer into approving an unsafe card | `diffCards` classifies field changes as `breaking` (security-relevant) vs `review` (descriptive). Approving a breaking diff requires explicit re-approval. |
+| An attacker confuses the consumer into approving an unsafe card | `diffCards` classifies field changes as `breaking` (security-relevant) vs `review` (descriptive). Approving a breaking diff requires explicit re-approval. Review-only changes are also gated by default: `call()` re-pins them only with `autoApproveReviewChanges: true`, and autonomous promotion only with `AutoPromotionPolicy.allowReviewChanges`, judged on a diff recomputed against the current pin. |
 
 ## 5. Abuse cases
 

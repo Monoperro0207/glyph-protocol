@@ -83,7 +83,7 @@ level semantics) needs an RFC under `spec/rfcs/`.
 - Tests live next to the package (`packages/<name>/test/`). Use
   `node:test` + `assert/strict`.
 - Wire format changes must include matching JSON Schema and canonical
-  test-vector updates (regenerate via `pnpm exec node scripts/generate-vectors.mjs`).
+  test-vector updates (regenerate via `pnpm exec tsx scripts/generate-vectors.mjs`).
 - Cross-SDK changes must keep `spec/canonical/` byte-identical across
   TypeScript, Python and Go.
 
