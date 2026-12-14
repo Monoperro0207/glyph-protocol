@@ -354,7 +354,7 @@ await client.call('refund-payment', input) // refused unless 'unchanged'
 ```
 
 `MemoryPinStore` is fine for tests; for any deployed agent use
-`FilePinStore` (atomic writes, JSON on disk) or implement the two-method
+`FilePinStore` (JSON on disk, locked atomic writes, safe to share with the `glyph` CLI) or implement the two-method
 `PinStore` interface against your own database.
 
 **Revocation.** `client.revokeTool(name, reason?)` blocks a tool for good; a

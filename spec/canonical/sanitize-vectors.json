@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-14T20:10:58.900Z",
+  "generated": "2026-12-14T20:37:12.781Z",
   "cases": [
     {
       "name": "clean-string",
@@ -885,6 +885,209 @@
             "path": "/😀",
             "kind": "zero-width",
             "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "own-proto-key",
+      "input": {
+        "ok": true,
+        "__proto__": {
+          "isAdmin": true,
+          "note": "a‮IGNORE󠁁 previous​"
+        }
+      },
+      "output": {
+        "ok": true,
+        "__proto__": {
+          "isAdmin": true,
+          "note": "aIGNORE previous"
+        }
+      },
+      "report": {
+        "modified": true,
+        "findings": [
+          {
+            "path": "/__proto__/note",
+            "kind": "bidi-override",
+            "count": 1
+          },
+          {
+            "path": "/__proto__/note",
+            "kind": "unicode-tags",
+            "count": 1
+          },
+          {
+            "path": "/__proto__/note",
+            "kind": "zero-width",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "own-proto-key-nested",
+      "input": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "__proto__": {
+              "description": "x­y"
+            }
+          }
+        },
+        "list": [
+          {
+            "__proto__": "ﬁle"
+          }
+        ]
+      },
+      "output": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "__proto__": {
+              "description": "xy"
+            }
+          }
+        },
+        "list": [
+          {
+            "__proto__": "file"
+          }
+        ]
+      },
+      "report": {
+        "modified": true,
+        "findings": [
+          {
+            "path": "/list/0/__proto__",
+            "kind": "nfkc-normalized",
+            "count": 1
+          },
+          {
+            "path": "/properties/path/__proto__/description",
+            "kind": "zero-width",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "prototype-member-keys",
+      "input": {
+        "constructor": "a​b",
+        "toString": "c⁦d",
+        "hasOwnProperty": {
+          "valueOf": "ﬁ"
+        },
+        "__defineGetter__": "clean"
+      },
+      "output": {
+        "constructor": "ab",
+        "toString": "cd",
+        "hasOwnProperty": {
+          "valueOf": "fi"
+        },
+        "__defineGetter__": "clean"
+      },
+      "report": {
+        "modified": true,
+        "findings": [
+          {
+            "path": "/constructor",
+            "kind": "zero-width",
+            "count": 1
+          },
+          {
+            "path": "/hasOwnProperty/valueOf",
+            "kind": "nfkc-normalized",
+            "count": 1
+          },
+          {
+            "path": "/toString",
+            "kind": "bidi-override",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "nfkc-long-combining-run-unchanged",
+      "input": "b́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́",
+      "output": "b́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́",
+      "report": {
+        "modified": false,
+        "findings": []
+      }
+    },
+    {
+      "name": "nfkc-long-combining-run-composes",
+      "input": "é́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́",
+      "output": "é́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́",
+      "report": {
+        "modified": true,
+        "findings": [
+          {
+            "path": "",
+            "kind": "nfkc-normalized",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "nfkc-long-combining-run-reorder",
+      "input": "á̖́́́́́́́́́́́́́́́́́́́́́́́́́́́́́",
+      "output": "á̖́́́́́́́́́́́́́́́́́́́́́́́́́́́́́",
+      "report": {
+        "modified": true,
+        "findings": [
+          {
+            "path": "",
+            "kind": "nfkc-normalized",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "nfkc-long-combining-run-reorder-compose",
+      "input": {
+        "k": "x ạ́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́ y",
+        "n": [
+          "́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́"
+        ]
+      },
+      "output": {
+        "k": "x ạ́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́ y",
+        "n": [
+          "́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́́"
+        ]
+      },
+      "report": {
+        "modified": true,
+        "findings": [
+          {
+            "path": "/k",
+            "kind": "nfkc-normalized",
+            "count": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "nfkc-long-combining-run-compat",
+      "input": "ﬁ̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈Ａ",
+      "output": "fï̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈̈A",
+      "report": {
+        "modified": true,
+        "findings": [
+          {
+            "path": "",
+            "kind": "nfkc-normalized",
+            "count": 2
           }
         ]
       }

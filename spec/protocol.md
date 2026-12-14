@@ -161,7 +161,18 @@ form**. The canonical form MUST follow the JSON Canonicalization Scheme
 ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)):
 
 - Object keys sorted by **UTF-16 code units** (not code points or bytes — the
-  two differ for keys containing characters above U+FFFF).
+  two differ for keys containing characters above U+FFFF). Keys that look
+  like integers sort as strings too: `"10"` before `"2"`, `"-1"` before
+  both. (An ECMAScript object always lists such keys first, in numeric order,
+  so `JSON.stringify` of a key-sorted object is not canonical when it has
+  them; the reference implementation writes the canonical text itself.)
+- **Every member is kept**, whatever its name. Names such as `__proto__`,
+  `constructor` or `toString` are ordinary member names: a JSON member named
+  `__proto__` is part of the hashed value like any other. An implementation
+  must not copy parsed objects in a way that turns such a member into
+  something else (in ECMAScript, `obj["__proto__"] = v` sets the object's
+  prototype and creates no member), or the hash would not cover data the
+  consumer receives.
 - Numbers serialized exactly as ECMAScript `JSON.stringify`: integral values
   without a fractional part (`1`, never `1.0`), shortest round-trip digits,
   plain decimal notation in `[10⁻⁶, 10²¹)`, exponent form outside it with no
@@ -284,6 +295,16 @@ Processing, per string:
    the pre-NFKC string whose individual NFKC form differs from themselves
    (at least 1).
 
+   NFKC here is the full normalization form of UAX #15, with no limit on the
+   length of a run of combining marks. The Stream-Safe Text Format
+   (UAX #15 §13), which inserts U+034F COMBINING GRAPHEME JOINER after 30
+   consecutive non-starters, MUST NOT be applied: U+034F is a table code
+   point, and the inserted joiner would block canonical reordering and
+   composition, so the output would differ from other SDKs and would not be
+   idempotent. A normalizer that always applies it (Go's
+   `golang.org/x/text/unicode/norm` does) has to be corrected; the Go SDK
+   recomputes such strings with the full algorithm.
+
 Counts are in code points (after step 0), not bytes or UTF-16 units.
 Findings are sorted by `path` in Unicode code point order (equivalently, by
 the UTF-8 bytes of the path), then by `kind`. This is **not** the UTF-16
@@ -340,7 +361,10 @@ The shared vectors in
 [`canonical/sanitize-vectors.json`](canonical/sanitize-vectors.json) exercise
 the first and last code point of every range, step 0 (inputs carrying
 unpaired surrogates as JSON `\udXXX` escapes, which each SDK reads with its
-own JSON decoder) and the code-point order of paths. They contain only code
+own JSON decoder), the code-point order of paths, member names that name
+ECMAScript `Object.prototype` members (`__proto__`, `constructor`,
+`toString`), and runs of more than 30 combining marks, including a mark that
+NFKC must reorder across the whole run. They contain only code
 points whose NFKC form is the same in every supported Unicode version.
 
 ## 9. Schemas

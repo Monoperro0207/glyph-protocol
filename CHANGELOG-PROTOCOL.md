@@ -5,6 +5,40 @@ CHANGELOGs in each `packages/*/CHANGELOG.md`. The wire version is the
 `PROTOCOL_VERSION` constant in `@glyphp/types` — clients and servers must
 agree on it at the handshake.
 
+## 1.0 — 2026-12-14 update: every member is hashed; integer-like keys sort as strings; NFKC without the stream-safe limit
+
+Wire protocol stays `1.0`. The canonical form in [`spec/protocol.md` §8.1](spec/protocol.md#81-canonical-form-jcs-rfc-8785) is unchanged (JCS); these fixes bring the TypeScript and Go SDKs into line with it.
+
+- **Members named `__proto__` are hashed.** The TypeScript SDKs (`@glyphp/core`, `@glyphp/verify-browser`) copied objects with `obj[key] = value`, which for a JSON member named `__proto__` sets the prototype and drops the member. A party able to modify a response could add such a member to a signed card or a receipt payload without failing TypeScript verification; Go and Python rejected it. The member is now hashed, diffed and sanitized like any other, and `sanitize()` output no longer inherits from it.
+- **Integer-like keys sort as strings.** TypeScript hashes now order `"10"` before `"2"`, as JCS and the Go and Python SDKs do. Ids, signatures and receipt hashes produced by TypeScript change for values holding two or more integer-like keys, or one next to a key that sorts before digits; those values previously failed verification in the other SDKs. `@glyphp/core` and `@glyphp/verify-browser` export `canonicalJson()`.
+- **NFKC has no 30-mark limit** ([§8.3](spec/protocol.md#83-inert-data-sanitization)). The Go SDK's normalizer inserted U+034F after 30 consecutive combining marks, which changed the output, made `sanitize()` non-idempotent and made `outputHash` differ from the TypeScript and Python SDKs. Go now produces full NFKC.
+- **Vectors.** `spec/canonical/` adds `__proto__`, `Object.prototype`-name, integer-like key and long-combining-run cases; existing cases are unchanged.
+
+## 1.0 — 2026-12-14 update: client gates require a verifying signature and a matching content id
+
+Wire protocol stays `1.0`. Card ids, signatures and message shapes are
+unchanged; this tightens consumer-side behavior
+([`spec/update-governance.md` §6](spec/update-governance.md#6-the-approval-flow)).
+
+- **No automatic pin without a signature.** `autoApproveReviewChanges`,
+  trust-on-first-use and autonomous promotion pin a card only when its
+  signature verifies. An unsigned change is refused or parked like any other.
+- **A fetched card must hash to its id.** Before the `call()` gates judge a
+  fetched card, its content id is recomputed, signed or not; a card that claims
+  the pinned id over other content is rejected and is never `unchanged`.
+- **Policy gates judge the pin.** With a pin store, the attestation and
+  provider-trust gates judge the pinned card, not a fetched or parked one.
+- **Unknown risk tiers are the highest risk.** A `cost.riskTier` other than
+  `safe`, `caution` or `danger` counts as above `danger`: moving to it is an
+  escalation, and `requireAttestation: 'danger'` applies to it.
+- **Promotion re-checks the whole pin record** (including `approvedAt` and
+  `revokedAt`), so a revoke-then-reinstate during an audit pass blocks the
+  promotion.
+
+## 1.0 — 2026-12-14 update: reference file stores are safe to share between processes
+
+Wire protocol stays `1.0`. No card, signature, handshake or `CardDiff` change. The reference `FilePinStore` and `FilePendingAuditQueue` now re-read their file on every read and write only through a locked, atomic read-modify-write of the current file, so a revocation or approval recorded by another process (such as the `glyph` CLI) is seen by a running consumer and is never overwritten from a stale copy. A store file that cannot be parsed fails closed instead of being treated as empty. Consumers with their own `PinStore` should give the same guarantees: a pin store shared between processes must not answer reads from a cache that another writer can invalidate, and must not write back state it read before another writer's change.
+
 ## 1.0 — 2026-12-14 update: `diffCards()` reports every hashed field and fails closed
 
 Wire protocol stays `1.0`. Card ids, signatures and the `CardDiff` shape are

@@ -74,6 +74,16 @@ and it does **not** stop a model from
 obeying visible instructions embedded in a payload; see [`trust.md`](trust.md)
 for that boundary.
 
+Every hash covers every member of the hashed JSON, including members named
+`__proto__`, `constructor` or `toString` ([`protocol.md` §8.1](protocol.md#81-canonical-form-jcs-rfc-8785)).
+Before `@glyphp/core` and `@glyphp/verify-browser` fixed this, the
+TypeScript SDK dropped a member named `__proto__` while hashing and
+sanitizing, so a party able to modify a response in transit could add one to
+a signed card or receipt payload without failing verification there (the Go
+and Python SDKs rejected it). Code that copies parsed JSON in ECMAScript must
+not use `obj[key] = value` for untrusted keys; use `Object.defineProperty`
+for `__proto__`, as the SDK does.
+
 ## Adapted tools
 
 Glyphs produced by `@glyphp/adapter-openapi` and

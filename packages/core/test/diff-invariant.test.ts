@@ -167,14 +167,23 @@ test('invariant: cost keys that cannot be replayed as a dotted path fall back to
       )
     }
   }
-  // `__proto__` (an own key after JSON.parse) never reaches the hash, so it is
-  // not a change either; the whole-cost comparison agrees with the id.
+  // `__proto__` (an own key after JSON.parse) is hashed like any other key,
+  // so it changes the id, and it cannot be a path either: the whole cost.
   const proto = card({
     ...BASE,
     cost: JSON.parse(JSON.stringify(BASE.cost).replace('{', '{"__proto__":{"x":1},')),
   })
-  assert.equal(proto.id, v1.id)
-  check('cost.__proto__', v1, proto)
+  assert.notEqual(proto.id, v1.id)
+  for (const [x, y] of [
+    [v1, proto],
+    [proto, v1],
+  ]) {
+    const diff = check('cost.__proto__', x, y)
+    assert.deepEqual(
+      diff.changes.map((c) => [c.field, c.severity]),
+      [['cost', 'breaking']],
+    )
+  }
 })
 
 test('invariant: combinations of field and cost changes are fully reported', () => {

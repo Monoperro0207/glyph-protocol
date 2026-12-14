@@ -28,7 +28,7 @@ const fromHex = (hex: string): Uint8Array => new Uint8Array(Buffer.from(hex, 'he
 // provenance, not behavior, so they are excluded — rotating keys must not
 // change the id. id/createdAt are excluded by definition. `attestation` is
 // behavior-defining (it commits to a specific build), so it enters the id;
-// when absent (the common case today) JSON.stringify drops the undefined
+// when absent (the common case today) canonicalJson drops the undefined
 // value, so a card without an attestation hashes identically to a 0.2-era
 // card — the addition is backwards-compatible.
 //
@@ -53,16 +53,81 @@ export const CANONICAL_FIELDS = Object.freeze([
 /** A card field that contributes to the content-addressed id. */
 export type CanonicalField = (typeof CANONICAL_FIELDS)[number]
 
+/**
+ * Sets `obj[key] = value` as an own, enumerable data property for every key.
+ * A plain assignment cannot do that for `__proto__`: it runs the inherited
+ * `Object.prototype.__proto__` setter, which replaces the prototype and
+ * creates no property, so the member would vanish from hashes and copies.
+ * `JSON.parse` creates `__proto__` as an ordinary own property, and so must
+ * every object this module builds from parsed JSON. The result keeps
+ * `Object.prototype` as its prototype, exactly like a `JSON.parse` result.
+ */
+const setOwn = (obj: Record<string, unknown>, key: string, value: unknown): void => {
+  if (key === '__proto__') {
+    Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true })
+  } else {
+    obj[key] = value
+  }
+}
+
+/**
+ * Returns a copy of `value` with every object's keys in UTF-16 code unit
+ * order. Every own enumerable key is kept, `__proto__` included.
+ *
+ * `JSON.stringify` of the result is NOT always the canonical form: a
+ * JavaScript object lists integer-like keys (`"2"`, `"10"`) first, in numeric
+ * order, whatever order they were inserted in, while JCS sorts them as
+ * strings (`"10"` before `"2"`). Use {@link canonicalJson} for canonical bytes.
+ */
 export function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalize)
   if (value !== null && typeof value === 'object') {
     const sorted: Record<string, unknown> = {}
     for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      sorted[key] = canonicalize((value as Record<string, unknown>)[key])
+      setOwn(sorted, key, canonicalize((value as Record<string, unknown>)[key]))
     }
     return sorted
   }
   return value
+}
+
+// JCS serialization (spec/protocol.md §8.1). Written out rather than
+// `JSON.stringify(canonicalize(v))`, because a JavaScript object cannot hold
+// integer-like keys in string order (see canonicalize). Everything else is
+// `JSON.stringify`'s own behavior: its number and string encoding, members
+// whose value has no JSON form (undefined, functions, symbols) are omitted
+// and such array elements written as `null`; returns undefined when `value`
+// itself has no JSON form. Like canonicalize, any non-array object is read
+// through its own enumerable keys (`toJSON` is not called).
+function serializeCanonical(value: unknown): string | undefined {
+  if (Array.isArray(value)) {
+    const parts: string[] = []
+    for (let i = 0; i < value.length; i++) parts.push(serializeCanonical(value[i]) ?? 'null')
+    return `[${parts.join(',')}]`
+  }
+  if (value !== null && typeof value === 'object') {
+    const src = value as Record<string, unknown>
+    const parts: string[] = []
+    for (const key of Object.keys(src).sort()) {
+      const item = serializeCanonical(src[key])
+      if (item !== undefined) parts.push(`${JSON.stringify(key)}:${item}`)
+    }
+    return `{${parts.join(',')}}`
+  }
+  return JSON.stringify(value)
+}
+
+/**
+ * The canonical JSON text of a value (JCS, RFC 8785; spec/protocol.md §8.1):
+ * the exact bytes every protocol hash is taken over. Object keys are sorted by
+ * UTF-16 code units, every own enumerable key (including `__proto__`) is
+ * written, numbers and strings are encoded as `JSON.stringify` encodes them.
+ * Throws a TypeError for a value with no JSON form (`undefined`, a function).
+ */
+export function canonicalJson(value: unknown): string {
+  const text = serializeCanonical(value)
+  if (text === undefined) throw new TypeError('canonicalJson: value has no JSON representation')
+  return text
 }
 
 export type GlyphKeyPair = { publicKey: string; privateKey: string }
@@ -74,9 +139,7 @@ export function computeGlyphId(
   for (const field of CANONICAL_FIELDS) {
     picked[field] = (card as Record<string, unknown>)[field]
   }
-  return createHash('sha256')
-    .update(JSON.stringify(canonicalize(picked)))
-    .digest('hex')
+  return createHash('sha256').update(canonicalJson(picked)).digest('hex')
 }
 
 export function generateKeyPair(): GlyphKeyPair {
@@ -130,8 +193,9 @@ const FIELD_SEVERITY: Readonly<Record<string, CardFieldChange['severity']>> = {
   attestation: 'breaking',
 }
 
+// A field missing on both sides (undefined) is equal; missing on one side is not.
 const canonEqual = (a: unknown, b: unknown): boolean =>
-  JSON.stringify(canonicalize(a)) === JSON.stringify(canonicalize(b))
+  serializeCanonical(a) === serializeCanonical(b)
 
 const severityOf = (field: string): CardFieldChange['severity'] =>
   Object.hasOwn(FIELD_SEVERITY, field) ? FIELD_SEVERITY[field] : 'breaking'
@@ -161,8 +225,8 @@ const isPlainObject = (v: unknown): v is Record<string, unknown> =>
 // does). Excluded: keys containing '.', and names of Object.prototype members
 // (`constructor`, `toString`, `__proto__`, ...), which such a walk resolves to
 // the inherited member when the key is absent on one side. A `cost` holding
-// such a key is reported as the whole `cost`. (`__proto__` never reaches the
-// hash at all: canonicalize() cannot carry it.)
+// such a key is reported as the whole `cost`. (An own `__proto__` key is
+// hashed and compared like any other member; it only cannot be a path.)
 const isPathSafeKey = (key: string): boolean => !key.includes('.') && !(key in Object.prototype)
 
 /**
@@ -216,9 +280,7 @@ export function diffCards(approved: GlyphCard, next: GlyphCard): CardDiff {
 
 /** Canonical SHA-256 of any JSON value — order-independent. */
 export function canonicalHash(value: unknown): string {
-  return createHash('sha256')
-    .update(JSON.stringify(canonicalize(value)))
-    .digest('hex')
+  return createHash('sha256').update(canonicalJson(value)).digest('hex')
 }
 
 /** Signs a call receipt with the server's ed25519 private key. */
@@ -505,9 +567,11 @@ function sanitizeValue(value: unknown, path: string, findings: SanitizationFindi
     // performs the replacement itself (Go's).
     const entries = new Map<string, unknown>()
     for (const key of Object.keys(src)) entries.set(toWellFormed(key), src[key])
+    // setOwn: an own `__proto__` key stays an own member of the output (and
+    // the output keeps Object.prototype), as JSON.parse would produce it.
     const out: Record<string, unknown> = {}
     for (const [key, item] of entries) {
-      out[key] = sanitizeValue(item, `${path}/${escapeToken(key)}`, findings)
+      setOwn(out, key, sanitizeValue(item, `${path}/${escapeToken(key)}`, findings))
     }
     return out
   }

@@ -242,8 +242,9 @@ parked, or an approval, revocation or revoke-then-reinstate made while the
 audit ran, therefore never rides on, or is overwritten by, that audit. The
 promoted card's signature is also re-verified right before the write. The PinStore
 interface has no compare-and-set, so a write from another process sharing the
-store can still race the final write; `FilePinStore` is documented as
-single-writer.
+store can still race the final write. `FilePinStore` re-reads its file on every
+read, serializes writers with a lock file and offers `update()` for a
+compare-and-set; the reference client does not use `update()` yet.
 
 Pinning governs what is *executed*, not every description the model reads.
 The shipped framework integrations and the MCP bridge build tool descriptions

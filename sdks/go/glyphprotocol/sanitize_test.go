@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 type kindRanges struct {
@@ -328,5 +330,79 @@ func TestSanitizeFindingPathsInCodePointOrder(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("paths %q, want %q", got, want)
+	}
+}
+
+// x/text's norm package applies the Stream-Safe Text Format: after 30
+// non-starters it inserts U+034F, which is in the strip table and blocks
+// reordering. Sanitize must produce full NFKC instead, as TypeScript and
+// Python do (spec/protocol.md §8.3), and stay idempotent.
+func TestSanitizeLongCombiningRuns(t *testing.T) {
+	acute := strings.Repeat("́", 31)
+	cases := []struct {
+		in, want string
+		modified bool
+	}{
+		{"b" + acute, "b" + acute, false},
+		{"e" + acute, "é" + strings.Repeat("́", 30), true},
+		{"a" + strings.Repeat("́", 30) + "̖", "á̖" + strings.Repeat("́", 29), true},
+		{"a" + acute + "̣", "ạ" + acute, true},
+		{strings.Repeat("́", 40), strings.Repeat("́", 40), false},
+		{"가" + strings.Repeat("̈", 33) + "ᆨ", "가" + strings.Repeat("̈", 33) + "ᆨ", false},
+		{"ﬁ" + strings.Repeat("̈", 35) + "Ａ", "fï" + strings.Repeat("̈", 34) + "A", true},
+	}
+	for i, c := range cases {
+		got, findings := sanitizeStr(t, c.in)
+		if got != c.want {
+			t.Errorf("case %d: got %+q, want %+q", i, got, c.want)
+		}
+		if strings.ContainsRune(got, 0x034F) {
+			t.Errorf("case %d: output contains U+034F", i)
+		}
+		if (len(findings) > 0) != c.modified {
+			t.Errorf("case %d: findings %v, want modified=%v", i, findings, c.modified)
+		}
+		again, f2 := sanitizeStr(t, got)
+		if again != got || len(f2) != 0 {
+			t.Errorf("case %d: not idempotent: %+q %v", i, again, f2)
+		}
+	}
+}
+
+// nfkcUnbounded must equal x/text's NFKC wherever the stream-safe limit does
+// not apply: every code point alone, and many short mixed sequences.
+func TestNFKCUnboundedMatchesXTextOnShortInput(t *testing.T) {
+	for r := rune(0); r <= 0x10FFFF; r++ {
+		if r >= 0xD800 && r <= 0xDFFF {
+			continue
+		}
+		s := string(r)
+		if got, want := nfkcUnbounded(s), norm.NFKC.String(s); got != want {
+			t.Fatalf("U+%04X: got %+q, want %+q", r, got, want)
+		}
+	}
+	pool := []rune{
+		'a', 'e', 'o', 'A', ' ', 0x00E9, 0x0300, 0x0301, 0x0308, 0x0316, 0x0323, 0x0327, 0x0345,
+		0x05B0, 0x05B4, 0x0591, 0x0B47, 0x0B3E, 0x0B57, 0x0CC6, 0x0CC2, 0x0CD5, 0x0F71, 0x0F72,
+		0x0F73, 0x0F80, 0x1100, 0x1161, 0x11A8, 0xAC00, 0x3099, 0x309A, 0x304B, 0x30AB, 0x1E9B,
+		0x212B, 0x2126, 0xFB01, 0xFF21, 0x1D15E, 0x1D165, 0x1D16D, 0x0344, 0x0F77, 0x1FBF, 0x0CCB,
+	}
+	seed := uint32(20261214)
+	next := func() uint32 {
+		seed ^= seed << 13
+		seed ^= seed >> 17
+		seed ^= seed << 5
+		return seed
+	}
+	for n := 0; n < 200000; n++ {
+		l := int(next()%8) + 1
+		rs := make([]rune, l)
+		for i := range rs {
+			rs[i] = pool[next()%uint32(len(pool))]
+		}
+		s := string(rs)
+		if got, want := nfkcUnbounded(s), norm.NFKC.String(s); got != want {
+			t.Fatalf("%+q: got %+q, want %+q", s, got, want)
+		}
 	}
 }

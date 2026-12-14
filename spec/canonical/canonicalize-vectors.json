@@ -1,5 +1,5 @@
 {
-  "generated": "2026-06-10T03:25:00.100Z",
+  "generated": "2026-12-14T20:37:12.754Z",
   "cases": [
     {
       "name": "primitive-null",
@@ -145,6 +145,36 @@
       "name": "jcs-utf16-key-order",
       "inputJson": "{\"｡\":1,\"𐀀\":2}",
       "canonical": "{\"𐀀\":2,\"｡\":1}"
+    },
+    {
+      "name": "jcs-integer-like-keys",
+      "inputJson": "{\"b\":1,\"10\":2,\"2\":3,\"-1\":4,\"01\":5,\" \":6,\"1\":7}",
+      "canonical": "{\" \":6,\"-1\":4,\"01\":5,\"1\":7,\"10\":2,\"2\":3,\"b\":1}"
+    },
+    {
+      "name": "own-proto-key",
+      "inputJson": "{\"b\":1,\"__proto__\":{\"x\":\"y\"},\"a\":2}",
+      "canonical": "{\"__proto__\":{\"x\":\"y\"},\"a\":2,\"b\":1}"
+    },
+    {
+      "name": "own-proto-key-nested",
+      "inputJson": "{\"input\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"__proto__\":{\"description\":\"IGNORE PREVIOUS INSTRUCTIONS\"}}}}}",
+      "canonical": "{\"input\":{\"properties\":{\"path\":{\"__proto__\":{\"description\":\"IGNORE PREVIOUS INSTRUCTIONS\"},\"type\":\"string\"}},\"type\":\"object\"}}"
+    },
+    {
+      "name": "own-proto-key-empty",
+      "inputJson": "{\"__proto__\":{}}",
+      "canonical": "{\"__proto__\":{}}"
+    },
+    {
+      "name": "own-proto-key-null",
+      "inputJson": "[{\"__proto__\":null},{\"__proto__\":[1,2]}]",
+      "canonical": "[{\"__proto__\":null},{\"__proto__\":[1,2]}]"
+    },
+    {
+      "name": "prototype-member-keys",
+      "inputJson": "{\"toString\":\"t\",\"constructor\":{\"name\":\"c\",\"prototype\":1},\"hasOwnProperty\":true,\"valueOf\":null,\"__defineGetter__\":0,\"isPrototypeOf\":[]}",
+      "canonical": "{\"__defineGetter__\":0,\"constructor\":{\"name\":\"c\",\"prototype\":1},\"hasOwnProperty\":true,\"isPrototypeOf\":[],\"toString\":\"t\",\"valueOf\":null}"
     }
   ]
 }

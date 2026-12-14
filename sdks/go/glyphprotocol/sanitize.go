@@ -122,7 +122,7 @@ func sanitizeString(s, path string) (string, []SanitizationFinding) {
 	add("bidi-override", n)
 	cur, n = stripRunes(cur, isControl)
 	add("control-char", n)
-	nfkc := norm.NFKC.String(cur)
+	nfkc := nfkcString(cur)
 	if nfkc != cur {
 		// Mirror the reference: count code points that change under NFKC
 		// individually (at least 1).
@@ -139,6 +139,116 @@ func sanitizeString(s, path string) (string, []SanitizationFinding) {
 		cur = nfkc
 	}
 	return cur, findings
+}
+
+// nfkcString returns the full NFKC normalization of s (UAX #15), with no
+// limit on the length of a run of combining marks, as TypeScript's
+// String.prototype.normalize and Python's unicodedata.normalize compute it.
+//
+// golang.org/x/text/unicode/norm always applies the Stream-Safe Text Format
+// (UAX #15 §13): after 30 consecutive non-starters it inserts U+034F COMBINING
+// GRAPHEME JOINER, which then blocks reordering and composition across it. It
+// has no option to turn that off. U+034F is in the strip table (§8.3), so it
+// cannot be in s when this runs, and no NFKC mapping produces it: a U+034F in
+// the x/text result means only that the limit was hit. Then, and only then,
+// the result is recomputed by nfkcUnbounded.
+func nfkcString(s string) string {
+	out := norm.NFKC.String(s)
+	if !strings.ContainsRune(out, cgj) {
+		return out
+	}
+	return nfkcUnbounded(s)
+}
+
+// cgj is U+034F COMBINING GRAPHEME JOINER (norm.GraphemeJoiner).
+const cgj = '͏'
+
+// cccOf returns the Canonical_Combining_Class of r.
+func cccOf(r rune) uint8 {
+	var buf [utf8.UTFMax]byte
+	n := utf8.EncodeRune(buf[:], r)
+	return norm.NFD.Properties(buf[:n]).CCC()
+}
+
+// composePair returns the primary composite of starter followed by r, if one
+// exists and is not excluded from composition. It asks x/text for the NFC of
+// the two-rune string, which is never subject to the stream-safe limit: in
+// the canonical composition loop below, r is either adjacent to starter or
+// separated from it only by marks of a lower class, so r is unblocked and
+// the NFC of the pair is one rune exactly when the composite exists.
+func composePair(starter, r rune) (rune, bool) {
+	c := norm.NFC.String(string([]rune{starter, r}))
+	first, size := utf8.DecodeRuneInString(c)
+	if size == len(c) && first != utf8.RuneError {
+		return first, true
+	}
+	return 0, false
+}
+
+// nfkcUnbounded is the UAX #15 algorithm written out: full compatibility
+// decomposition, canonical ordering of every run of non-starters (stable sort
+// by combining class, however long the run), then canonical composition.
+//   - Decomposition is done one rune at a time with x/text, so the
+//     stream-safe limit cannot apply (no single rune's decomposition holds
+//     30 non-starters).
+//   - Composition follows the reference loop of UAX #15 / ICU: a mark joins
+//     the last starter when no character between them has class 0 or a class
+//     greater than or equal to its own.
+func nfkcUnbounded(s string) string {
+	// 1. Compatibility decomposition.
+	var rs []rune
+	for _, r := range s {
+		rs = append(rs, []rune(norm.NFKD.String(string(r)))...)
+	}
+	ccc := make([]uint8, len(rs))
+	for i, r := range rs {
+		ccc[i] = cccOf(r)
+	}
+	// 2. Canonical ordering: stable sort each maximal run of non-starters.
+	for i := 0; i < len(rs); {
+		if ccc[i] == 0 {
+			i++
+			continue
+		}
+		j := i
+		for j < len(rs) && ccc[j] != 0 {
+			j++
+		}
+		run := make([]int, j-i)
+		for k := range run {
+			run[k] = i + k
+		}
+		sort.SliceStable(run, func(a, b int) bool { return ccc[run[a]] < ccc[run[b]] })
+		seg := make([]rune, len(run))
+		segCCC := make([]uint8, len(run))
+		for k, idx := range run {
+			seg[k], segCCC[k] = rs[idx], ccc[idx]
+		}
+		copy(rs[i:j], seg)
+		copy(ccc[i:j], segCCC)
+		i = j
+	}
+	// 3. Canonical composition.
+	out := make([]rune, 0, len(rs))
+	starter := -1      // index in out of the last starter, -1 if none
+	var lastCCC uint16 // class of the last rune appended after the starter
+	for i, r := range rs {
+		c := uint16(ccc[i])
+		if starter >= 0 && (lastCCC == 0 || lastCCC < c) {
+			if comp, ok := composePair(out[starter], r); ok {
+				out[starter] = comp
+				continue
+			}
+		}
+		if c == 0 {
+			starter = len(out)
+			lastCCC = 0
+		} else {
+			lastCCC = c
+		}
+		out = append(out, r)
+	}
+	return string(out)
 }
 
 func sanitizeValue(value any, path string) (any, []SanitizationFinding) {
