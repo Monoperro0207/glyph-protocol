@@ -23,7 +23,8 @@ usage:
   glyph revoke <tool>            revoke a previously approved tool
                                  flags: --reason <text>, --file <pin-store-path>
   glyph audit list               list tool updates parked awaiting audit
-                                 flags: --file <pending-audit-store-path>
+                                 flags: --file <pending-audit-store-path>,
+                                        --pins <pin-store-path>
   glyph manifest verify <src>    verify an update manifest's signature
   glyph init [dir]               scaffold a new Glyph project
                                  flags: --profile <production-server|agent-ts|mcp-bridge|
@@ -135,11 +136,12 @@ try {
       break
     }
     case 'audit': {
-      const { rest, flags } = parseFlags(args, ['file'])
+      const { rest, flags } = parseFlags(args, ['file', 'pins'])
       const sub = rest[0]
       if (sub !== 'list') fail('audit list is the only subcommand for now')
       const { ok, report } = await runAuditList({
         file: flags.file as string | undefined,
+        pinsFile: flags.pins as string | undefined,
       })
       console.log(report)
       process.exit(ok ? 0 : 1)

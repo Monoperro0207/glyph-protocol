@@ -5,6 +5,31 @@ CHANGELOGs in each `packages/*/CHANGELOG.md`. The wire version is the
 `PROTOCOL_VERSION` constant in `@glyphp/types` — clients and servers must
 agree on it at the handshake.
 
+## 1.0 — 2026-12-14 update: `diffCards()` reports every hashed field and fails closed
+
+Wire protocol stays `1.0`. Card ids, signatures and the `CardDiff` shape are
+unchanged; this changes what a consumer-side diff reports
+([`spec/update-governance.md` §5](spec/update-governance.md#5-detecting-and-triaging-a-change)).
+
+- **Every hashed field is compared.** `diffCards()` now derives its field list
+  from the fields the id hashes (newly exported as `CANONICAL_FIELDS`), plus
+  `publicKey`. When two cards' ids differ, the diff is non-empty and the
+  recorded changes explain the whole difference.
+- **`cost.<key>` for any key.** `cost` is compared over the union of both
+  cards' keys. A key outside the five known subfields (for example
+  `cost.note`) used to change the id while the diff recorded nothing; it is
+  now reported as `cost.<key>`. If either `cost` is not an object, or holds a
+  key that cannot be a dotted path (contains `.`, or names an
+  `Object.prototype` member such as `constructor`), the change is reported as
+  `cost`.
+- **Unclassified changes are `breaking`.** A changed field with no severity
+  entry (an unknown `cost` key, `cost` as a whole, a future canonical field)
+  is `breaking`. Before, the fallback was `review`, which the reference client
+  can be configured to accept without a human.
+- **Consumers.** An update that adds, removes or changes an unknown `cost`
+  key now has `requiresApproval: true`. Existing `field` strings and their
+  order are unchanged.
+
 ## 1.0 — 2026-12-14 update: sanitizer covers all default-ignorable code points and unpaired surrogates
 
 Wire protocol stays `1.0`. This is an additive, server-side behavior change:

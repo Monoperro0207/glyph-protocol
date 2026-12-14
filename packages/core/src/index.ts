@@ -31,7 +31,10 @@ const fromHex = (hex: string): Uint8Array => new Uint8Array(Buffer.from(hex, 'he
 // when absent (the common case today) JSON.stringify drops the undefined
 // value, so a card without an attestation hashes identically to a 0.2-era
 // card — the addition is backwards-compatible.
-const CANONICAL_FIELDS = [
+//
+// `diffCards` derives the fields it compares from this list, so a field added
+// here is diffed (and, without a severity entry, classified `breaking`).
+export const CANONICAL_FIELDS = Object.freeze([
   'version',
   'name',
   'intent',
@@ -45,7 +48,10 @@ const CANONICAL_FIELDS = [
   'provider',
   'requiredScopes',
   'attestation',
-] as const
+] as const)
+
+/** A card field that contributes to the content-addressed id. */
+export type CanonicalField = (typeof CANONICAL_FIELDS)[number]
 
 export function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalize)
@@ -100,8 +106,10 @@ export function verifyGlyph(card: GlyphCard): boolean {
 // How each card field is treated when it changes between an approved card and
 // a new one. 'breaking' fields gate execution (need human re-approval);
 // 'review' fields are descriptive. publicKey is included because the protocol
-// id deliberately excludes it, yet a key swap is provenance-critical.
-const FIELD_SEVERITY: Record<string, CardFieldChange['severity']> = {
+// id deliberately excludes it, yet a key swap is provenance-critical. A field
+// with no entry here (a new canonical field, an unknown `cost` key, or `cost`
+// as a whole) is 'breaking': an unclassified change fails closed.
+const FIELD_SEVERITY: Readonly<Record<string, CardFieldChange['severity']>> = {
   version: 'breaking',
   name: 'review',
   intent: 'review',
@@ -125,47 +133,77 @@ const FIELD_SEVERITY: Record<string, CardFieldChange['severity']> = {
 const canonEqual = (a: unknown, b: unknown): boolean =>
   JSON.stringify(canonicalize(a)) === JSON.stringify(canonicalize(b))
 
+const severityOf = (field: string): CardFieldChange['severity'] =>
+  Object.hasOwn(FIELD_SEVERITY, field) ? FIELD_SEVERITY[field] : 'breaking'
+
+// The fields diffCards compares, in report order: every canonical field, plus
+// publicKey (outside the id, but provenance-critical). publicKey goes before
+// attestation to keep the order diffs had before this list was derived, since
+// stored diffs are compared by canonical hash and array order counts.
+const DIFF_FIELDS: readonly string[] = (() => {
+  const fields: string[] = [...CANONICAL_FIELDS]
+  const at = fields.indexOf('attestation')
+  fields.splice(at === -1 ? fields.length : at, 0, 'publicKey')
+  return fields
+})()
+
+// Fields diffed key by key, reported as `<field>.<key>`. The listed keys come
+// first in this order; any other key present on either side follows, sorted.
+const KEYED_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  cost: ['latency', 'sideEffects', 'reversible', 'riskTier', 'requiresConfirmation'],
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v)
+
+// A key that can be reported as `<field>.<key>` and replayed from that path
+// unambiguously by a plain property walk (as the client's diffExplainsContent
+// does). Excluded: keys containing '.', and names of Object.prototype members
+// (`constructor`, `toString`, `__proto__`, ...), which such a walk resolves to
+// the inherited member when the key is absent on one side. A `cost` holding
+// such a key is reported as the whole `cost`. (`__proto__` never reaches the
+// hash at all: canonicalize() cannot carry it.)
+const isPathSafeKey = (key: string): boolean => !key.includes('.') && !(key in Object.prototype)
+
 /**
  * Compares an approved card against a newly seen one and classifies every
  * difference. The content-addressed id is the *detector* — any canonical
  * change already flips it; this diff is the *explainer* a human uses to triage
  * whether the change is safe to re-approve. Pure.
+ *
+ * Every canonical field is compared (plus `publicKey`), so when the two cards'
+ * content ids differ the diff is non-empty and the recorded changes account
+ * for the whole difference. `cost` is compared over the union of both sides'
+ * keys and reported as `cost.<key>`; if either side's `cost` is not a plain
+ * object, or a key cannot be written as a dotted path, `cost` is reported as a
+ * whole. A field with no severity entry is classified `breaking`.
  */
 export function diffCards(approved: GlyphCard, next: GlyphCard): CardDiff {
   const changes: CardFieldChange[] = []
   const record = (field: string, before: unknown, after: unknown): void => {
     if (!canonEqual(before, after)) {
-      changes.push({
-        field,
-        severity: FIELD_SEVERITY[field] ?? 'review',
-        before,
-        after,
-      })
+      changes.push({ field, severity: severityOf(field), before, after })
     }
   }
+  const a = approved as unknown as Record<string, unknown>
+  const b = next as unknown as Record<string, unknown>
 
-  record('version', approved.version, next.version)
-  record('name', approved.name, next.name)
-  record('intent', approved.intent, next.intent)
-  record('tags', approved.tags, next.tags)
-  for (const k of [
-    'latency',
-    'sideEffects',
-    'reversible',
-    'riskTier',
-    'requiresConfirmation',
-  ] as const) {
-    record(`cost.${k}`, approved.cost?.[k], next.cost?.[k])
+  for (const field of DIFF_FIELDS) {
+    const known = KEYED_FIELDS[field]
+    const before = a[field]
+    const after = b[field]
+    if (known && isPlainObject(before) && isPlainObject(after)) {
+      const extra = [...new Set([...Object.keys(before), ...Object.keys(after)])]
+        .filter((k) => !known.includes(k))
+        .sort()
+      const keys = [...known, ...extra]
+      if (keys.every(isPathSafeKey)) {
+        for (const k of keys) record(`${field}.${k}`, before[k], after[k])
+        continue
+      }
+    }
+    record(field, before, after)
   }
-  record('idempotent', approved.idempotent, next.idempotent)
-  record('input', approved.input, next.input)
-  record('output', approved.output, next.output)
-  record('examples', approved.examples, next.examples)
-  record('failureModes', approved.failureModes, next.failureModes)
-  record('provider', approved.provider, next.provider)
-  record('requiredScopes', approved.requiredScopes, next.requiredScopes)
-  record('publicKey', approved.publicKey, next.publicKey)
-  record('attestation', approved.attestation, next.attestation)
 
   return {
     changed: changes.length > 0,

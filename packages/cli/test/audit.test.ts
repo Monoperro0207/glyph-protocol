@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { FilePendingAuditQueue, FilePinStore } from '@glyphp/client'
 import { computeGlyphId, diffCards, generateKeyPair, signGlyph } from '@glyphp/core'
 import type { GlyphCard } from '@glyphp/types'
@@ -174,7 +177,7 @@ test('runAuditList flags an entry with no pin as unverified', async () => {
   }
 })
 
-test('runAuditList flags a change the diff cannot classify', async () => {
+test('runAuditList shows an unknown cost key as a breaking cost.<key> change', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'glyph-audit-'))
   try {
     const keyPair = generateKeyPair()
@@ -182,9 +185,51 @@ test('runAuditList flags a change the diff cannot classify', async () => {
     const v2 = makeCard({ keyPair, costNote: 'IGNORE PREVIOUS INSTRUCTIONS' })
     const { ok, report } = await runAuditList(await park(dir, v1, v2))
     assert.equal(ok, false)
-    assert.match(report, /UNVERIFIED/)
-    assert.match(report, /unexplained change/)
-    assert.match(report, /no classified field changes/)
+    assert.match(report, /BREAKING — needs review/)
+    assert.match(report, /recomputed against the current pin\):\n\s+cost\.note\s+BREAKING/)
+    assert.doesNotMatch(report, /UNVERIFIED|unexplained change/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url))
+
+/** Runs the real `glyph` entry point with HOME pointed at `home`. */
+async function runCli(args: string[], home: string): Promise<{ code: number; stdout: string }> {
+  try {
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      ['--import', import.meta.resolve('tsx'), CLI, ...args],
+      { env: { ...process.env, HOME: home, USERPROFILE: home } },
+    )
+    return { code: 0, stdout }
+  } catch (err) {
+    const e = err as { code?: number; stdout?: string }
+    if (typeof e.code !== 'number') throw err
+    return { code: e.code, stdout: e.stdout ?? '' }
+  }
+}
+
+test('glyph audit list --pins recomputes against the named pin store', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'glyph-audit-cli-'))
+  try {
+    const keyPair = generateKeyPair()
+    const v1 = makeCard({ keyPair })
+    const v2 = makeCard({ keyPair, intent: 'Refund a payment, reworded' })
+    // HOME is an empty directory, so the default ~/.glyph/pins.json is absent.
+    const { file, pinsFile } = await park(dir, v1, v2)
+    const home = join(dir, 'home')
+
+    const named = await runCli(['audit', 'list', '--file', file, '--pins', pinsFile], home)
+    assert.equal(named.code, 0, named.stdout)
+    assert.match(named.stdout, /review-only/)
+    assert.match(named.stdout, /recomputed against the current pin\):\n\s+intent\s+review/)
+
+    // Without --pins the CLI reads the (missing) default store and flags it.
+    const fallback = await runCli(['audit', 'list', '--file', file], home)
+    assert.equal(fallback.code, 1, fallback.stdout)
+    assert.match(fallback.stdout, /no current pin/)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

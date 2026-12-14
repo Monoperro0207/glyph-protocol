@@ -1,4 +1,5 @@
-import { FilePinStore, GlyphClient } from '@glyphp/client'
+import { FilePendingAuditQueue, FilePinStore, GlyphClient } from '@glyphp/client'
+import { DEFAULT_QUEUE_FILE } from './audit.js'
 import { loadCard } from './verify.js'
 
 export interface PinsResult {
@@ -15,6 +16,20 @@ const DEFAULT_PIN_FILE = `${process.env.HOME || process.env.USERPROFILE || '.'}/
 
 function storeFor(file?: string): FilePinStore {
   return new FilePinStore(file ?? DEFAULT_PIN_FILE)
+}
+
+/**
+ * A client over the pin store and the on-disk pending-audit queue. Only its
+ * approve/revoke are used (the baseUrl is unused); both drop the tool's parked
+ * update from the queue, so a human decision is not undone by a stale entry
+ * that `glyph audit list` or an agent's audit would otherwise still act on.
+ */
+function clientFor(options?: { file?: string; queueFile?: string }): GlyphClient {
+  return new GlyphClient({
+    baseUrl: 'http://unused',
+    pins: storeFor(options?.file),
+    pendingAuditQueue: new FilePendingAuditQueue(options?.queueFile ?? DEFAULT_QUEUE_FILE),
+  })
 }
 
 /** Lists every pin in the store, with status (approved/revoked) and tool id. */
@@ -38,11 +53,13 @@ export async function runPinsList(options?: { file?: string }): Promise<PinsResu
 
 /**
  * Approves a card from a file or URL: verifies its signature, then writes a
- * pin. Pass `--reinstate` to clear an existing revocation deliberately.
+ * pin and drops any update parked for the tool in the pending-audit queue
+ * (`queueFile`, default {@link DEFAULT_QUEUE_FILE}). Pass `--reinstate` to
+ * clear an existing revocation deliberately.
  */
 export async function runPinsApprove(
   source: string,
-  options?: { file?: string; reinstate?: boolean },
+  options?: { file?: string; reinstate?: boolean; queueFile?: string },
 ): Promise<PinsResult> {
   if (!source) {
     return {
@@ -51,11 +68,9 @@ export async function runPinsApprove(
     }
   }
   const card = await loadCard(source)
-  const store = storeFor(options?.file)
-  // We construct a client only to reuse its verification + revoke handling.
-  // The baseUrl is unused by approveCard.
-  const client = new GlyphClient({ baseUrl: 'http://unused', pins: store })
-  const pin = await client.approveCard(card, {
+  // The client is used only for its verification, revoke handling and
+  // queue cleanup.
+  const pin = await clientFor(options).approveCard(card, {
     reinstate: options?.reinstate,
   })
   return {
@@ -70,19 +85,19 @@ export async function runPinsApprove(
 }
 
 /**
- * Revokes a tool: future call()s refuse it until a deliberate reinstate.
- * Throws if the tool has no pin — there is nothing to revoke.
+ * Revokes a tool: future call()s refuse it until a deliberate reinstate. Also
+ * drops any update parked for the tool in the pending-audit queue (`queueFile`,
+ * default {@link DEFAULT_QUEUE_FILE}). Throws if the tool has no pin — there
+ * is nothing to revoke.
  */
 export async function runPinsRevoke(
   toolName: string,
-  options?: { file?: string; reason?: string },
+  options?: { file?: string; reason?: string; queueFile?: string },
 ): Promise<PinsResult> {
   if (!toolName) {
     return { ok: false, report: 'revoke requires a tool name' }
   }
-  const store = storeFor(options?.file)
-  const client = new GlyphClient({ baseUrl: 'http://unused', pins: store })
-  const pin = await client.revokeTool(toolName, options?.reason)
+  const pin = await clientFor(options).revokeTool(toolName, options?.reason)
   return {
     ok: true,
     report: [

@@ -9,13 +9,14 @@ export interface AuditResult {
 const HOME = process.env.HOME || process.env.USERPROFILE || '.'
 
 /**
- * Default location of the persisted pending-audit queue. Override per command
- * with --file. Kept under the home directory so the CLI behaves the same from
- * any working directory.
+ * Default location of the persisted pending-audit queue. Override with --file
+ * on `glyph audit list`. Kept under the home directory so the CLI behaves the
+ * same from any working directory. `glyph approve` / `glyph revoke` drop the
+ * tool's entry from this file.
  */
-const DEFAULT_QUEUE_FILE = `${HOME}/.glyph/pending-audits.json`
+export const DEFAULT_QUEUE_FILE = `${HOME}/.glyph/pending-audits.json`
 
-/** Default pin store, the same file `glyph pins` / `glyph approve` use. */
+/** Default pin store, the same file `glyph pins` / `glyph approve` use. Override with --pins. */
 const DEFAULT_PIN_FILE = `${HOME}/.glyph/pins.json`
 
 /** Renders one CardDiff as indented field-change lines. */

@@ -88,7 +88,7 @@ re-approve. Each change is classified:
 
 | Severity | Fields | Meaning |
 |---|---|---|
-| `breaking` | `version`, `idempotent`, `input`, `output`, `provider`, `requiredScopes`, `attestation`, `publicKey`, `cost.sideEffects`, `cost.reversible`, `cost.riskTier`, `cost.requiresConfirmation` | A contract- or security-relevant change. Execution MUST NOT resume without human re-approval. |
+| `breaking` | `version`, `idempotent`, `input`, `output`, `provider`, `requiredScopes`, `attestation`, `publicKey`, `cost.sideEffects`, `cost.reversible`, `cost.riskTier`, `cost.requiresConfirmation`, and any other field (see below) | A contract- or security-relevant change. Execution MUST NOT resume without human re-approval. |
 | `review` | `name`, `intent`, `tags`, `examples`, `failureModes`, `cost.latency` | A descriptive change. The contract did not move, but the text the model reads did. The reference client gates it like any other change unless the consumer opts in (§6). |
 
 `CardDiff.requiresApproval` is `true` whenever any change is `breaking`. A
@@ -103,15 +103,23 @@ description poisoning"). `requiresApproval: false` therefore says only that the
 that accepts updates without a human (§6 step 5, §6.1) MUST NOT treat the absence of
 breaking changes as permission to do so.
 
-The diff can also be incomplete. The id hashes every canonical field, but
-`diffCards()` records `cost` only through the five subfields listed above, so a
-new key inside `cost` (or one a future card format adds) changes the id while
-the diff records nothing about it. The reference client therefore checks that
-the recorded changes explain the whole id change before treating an update as
-review-only: it copies each recorded field from the new card onto the approved
-one, recomputes the id, and requires it to equal the new card's
-(`diffExplainsContent()`). An update with any residue is an *unexplained*
-change; it needs a human in every mode and under every policy.
+`diffCards()` compares every field the id hashes, plus `publicKey`, so when
+two cards' ids differ the diff is non-empty. `cost` is compared over the union
+of both cards' keys and each differing key is reported as `cost.<key>`; if
+either side's `cost` is not an object, or holds a key that cannot be written as
+a dotted path (one containing `.`, or the name of an `Object.prototype` member
+such as `constructor`), `cost` is reported as a whole. A changed field with no
+entry in the table above (an unknown key such as `cost.note`, `cost` as a
+whole, or a canonical field a future card format adds) is `breaking`:
+unclassified changes fail closed.
+
+The reference client still checks that the recorded changes explain the whole
+id change before treating an update as review-only, as a guard against a diff
+produced by an older or different implementation: it copies each recorded
+field from the new card onto the approved one, recomputes the id, and requires
+it to equal the new card's (`diffExplainsContent()`). An update with any
+residue is an *unexplained* change; it needs a human in every mode and under
+every policy.
 
 ## 6. The approval flow
 
