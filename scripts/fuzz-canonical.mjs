@@ -63,7 +63,10 @@ const trickyNumbers = [
   9007199254740991, -9007199254740991, 123456789.123456789, 2.5e-10, 3.14159265358979,
 ]
 const strings = ['', 'a', 'héllo 🚀', 'line\nbreak', 'quote"back\\slash', 'ctrl', '｡', '\u{10000}']
-const keys = ['a', 'b', 'z', '0', 'é', '｡', '\u{10000}', 'nested', 'k k', '~/']
+// "__proto__" is an ordinary member name in JSON (JSON.parse creates it as an
+// own property) and integer-like keys are where JS property order differs from
+// JCS order; both must hash the same in every SDK.
+const keys = ['a', 'b', 'z', '0', 'é', '｡', '\u{10000}', 'nested', 'k k', '~/', '__proto__', '10', '2']
 
 function randomValue(depth) {
   const r = rand()
@@ -80,7 +83,16 @@ function randomValue(depth) {
   }
   const obj = {}
   const n = Math.floor(rand() * 4)
-  for (let i = 0; i < n; i++) obj[pick(keys)] = randomValue(depth - 1)
+  // defineProperty, not assignment: `obj['__proto__'] = v` would set the
+  // prototype and the member would never reach the serialized case.
+  for (let i = 0; i < n; i++) {
+    Object.defineProperty(obj, pick(keys), {
+      value: randomValue(depth - 1),
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
+  }
   return obj
 }
 
