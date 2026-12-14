@@ -289,7 +289,7 @@ async function poisonedSetup(policy: AutoPromotionPolicy) {
   const v1 = makeCard(keyPair)
   const poisoned = makeCard(keyPair, { intent: POISONED_INTENT }) // validly signed by the pinned key
   const pins = new MemoryPinStore()
-  await pins.set({ toolName: v1.name, approvedAt: '', card: v1 })
+  await pins.set({ toolName: v1.name, approvedAt: '2026-01-01T00:00:00.000Z', card: v1 })
   const client = new GlyphClient({
     baseUrl: 'http://glyph',
     fetch: rugPullServer(poisoned, v1, keyPair),

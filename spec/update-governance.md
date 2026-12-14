@@ -88,7 +88,7 @@ re-approve. Each change is classified:
 
 | Severity | Fields | Meaning |
 |---|---|---|
-| `breaking` | `version`, `idempotent`, `input`, `output`, `provider`, `publicKey`, `cost.sideEffects`, `cost.reversible`, `cost.riskTier`, `cost.requiresConfirmation` | A contract- or security-relevant change. Execution MUST NOT resume without human re-approval. |
+| `breaking` | `version`, `idempotent`, `input`, `output`, `provider`, `requiredScopes`, `attestation`, `publicKey`, `cost.sideEffects`, `cost.reversible`, `cost.riskTier`, `cost.requiresConfirmation` | A contract- or security-relevant change. Execution MUST NOT resume without human re-approval. |
 | `review` | `name`, `intent`, `tags`, `examples`, `failureModes`, `cost.latency` | A descriptive change. The contract did not move, but the text the model reads did. The reference client gates it like any other change unless the consumer opts in (§6). |
 
 `CardDiff.requiresApproval` is `true` whenever any change is `breaking`. A
@@ -102,6 +102,16 @@ description poisoning"). `requiresApproval: false` therefore says only that the
 *contract* did not move; it is not consent to accept the new text. A consumer
 that accepts updates without a human (§6 step 5, §6.1) MUST NOT treat the absence of
 breaking changes as permission to do so.
+
+The diff can also be incomplete. The id hashes every canonical field, but
+`diffCards()` records `cost` only through the five subfields listed above, so a
+new key inside `cost` (or one a future card format adds) changes the id while
+the diff records nothing about it. The reference client therefore checks that
+the recorded changes explain the whole id change before treating an update as
+review-only: it copies each recorded field from the new card onto the approved
+one, recomputes the id, and requires it to equal the new card's
+(`diffExplainsContent()`). An update with any residue is an *unexplained*
+change; it needs a human in every mode and under every policy.
 
 ## 6. The approval flow
 
@@ -117,7 +127,9 @@ The reference client realizes the model as follows:
    a `diff` for a changed card. It never throws — it reports.
 4. **Approve.** For a `new` or `changed` tool, a human reviews the card (and,
    for `changed`, the diff). `approveCard()` re-verifies the signature and
-   writes the pin. This is the only step that grants trust.
+   writes the pin. This is the only step that grants trust. `approveCard()` and
+   `revokeTool()` also drop any update this client has parked for the tool
+   (§6.1): a human decision supersedes it.
 5. **Call.** `call()` enforces the gate: a tool that is not `approved` (i.e.
    `new`, `changed`, or `revoked`) is refused with `GlyphNotApprovedError`
    *before* the handler runs. No pin store configured ⇒ no gate (the gate is
@@ -126,8 +138,8 @@ The reference client realizes the model as follows:
    This includes a `changed` tool whose diff is review-only, with or without
    `secureMode`. The one exception is the consumer opt-in
    `autoApproveReviewChanges: true`: `call()` then re-pins a review-only change
-   on its own and runs the new card. Breaking changes are never re-pinned this
-   way.
+   on its own and runs the new card. Breaking changes, and changes the diff
+   does not fully explain (§5), are never re-pinned this way.
 
 A consumer MAY surface a `new`/`changed` tool to a human or an agent for
 *inspection*; it MUST NOT *execute* it until it is `approved`.
@@ -139,21 +151,30 @@ The reference client offers an opt-in alternative to step 5's refusal. With
 card is parked in a pending-audit queue and `call()` keeps running the last
 approved card. The parked card is never executed and never pinned on arrival.
 
-`processAudits()` (and the background runner that calls it) re-verifies each
-parked card: its signature and content hash, any signed update manifest (§7),
-and any attestation. It also recomputes the diff as
-`diffCards(currentPin.card, newCard)` instead of trusting the diff stored with
-the queue entry, since a persisted queue can be stale or edited. The audit
-fails, with a note, when:
+`processAudits()` (and the background runner that calls it) snapshots each
+parked entry and re-verifies the snapshot: the card's signature and content
+hash, any signed update manifest (§7), and any attestation. It then reads the
+current pin once and recomputes the diff as `diffCards(currentPin.card,
+newCard)` instead of trusting the diff stored with the queue entry, since a
+persisted queue can be stale or edited. The same check backs `glyph audit
+list`, so a human sees the recomputed diff too (`checkPendingDiff()`). The
+audit fails, with a note, when:
 
 - the tool has no current pin (promotion would be a first approval, which is
-  never automatic);
+  never automatic), or the pin is revoked;
 - the parked card is named differently from the tool it is filed under;
+- the update was detected before the current pin was approved, or either
+  timestamp is unreadable. An approval made after the update was parked
+  supersedes it, even when it was made by another client sharing the pin
+  store that could not drop the entry;
 - the recomputed diff differs from the stored one. Either the pin moved after
-  the update was parked (someone approved another card, so the update was
-  queued against a base that no longer governs), or the entry was altered.
-  Neither is promotable. The next `call()` that sees the card parks it again
-  with a fresh diff.
+  the update was parked, or the entry was altered;
+- the recomputed diff does not explain the whole content change (§5).
+
+A failed entry stays in the queue and is not promoted. It is replaced only if
+a later `call()` sees a card that differs from the pin and parks it with a
+fresh diff, which happens only while the server keeps serving a changed card.
+Otherwise it stays until a human approves or revokes the tool, which drops it.
 
 The audit report carries the recomputed diff. The client then asks the
 operator's `AutoPromotionPolicy` whether the update may be promoted, i.e.
@@ -178,6 +199,22 @@ includes `allowReviewChanges`: it lets a provider (or whoever controls its
 signing key) change what the model is told about a tool with no human review.
 Withheld promotions return the reasons, naming the descriptive fields that
 changed.
+
+The promotion writes the exact card snapshot the audit judged, never a fresh
+read of the queue. Immediately before the write the client re-reads the queue
+entry and the pin, and promotes only if the entry still holds that card (same
+canonical content, including `publicKey` and `signature`; the id alone excludes
+the key) and the pin is still the base the audit diffed against (same `id` and
+`publicKey`, not revoked). An update parked or an approval made while the audit
+ran therefore never rides on, or is overwritten by, that audit. The PinStore
+interface has no compare-and-set, so a write from another process sharing the
+store can still race the final write; `FilePinStore` is documented as
+single-writer.
+
+Pinning governs what is *executed*, not every description the model reads.
+The shipped framework integrations and the MCP bridge build tool descriptions
+from the unsigned `/lexicon` entry or a freshly fetched card, so the model can
+read a new, unapproved description while calls still run the pinned card.
 
 ## 7. Signed update manifest
 
@@ -281,7 +318,10 @@ own integrity — only an external authority can.
 - A consumer that promotes updates without a human MUST NOT treat a diff with
   no breaking change as consent: descriptive changes need an explicit opt-in.
 - A consumer that audits parked updates MUST judge each one on a diff it
-  recomputes against the current pin, not on a diff stored with the update.
+  recomputes against the current pin, not on a diff stored with the update,
+  and MUST promote only the card it judged, onto the pin it judged against.
+- A consumer MUST NOT treat a change as review-only unless the recorded field
+  changes explain the whole id change.
 - A consumer MUST verify an update manifest against the *pinned* key.
 - A consumer MUST NOT treat a manifest, or a provider maturity label, as a
   substitute for reviewing a breaking change.

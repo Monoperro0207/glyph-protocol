@@ -1,4 +1,4 @@
-import { FilePendingAuditQueue } from '@glyphp/client'
+import { checkPendingDiff, FilePendingAuditQueue, FilePinStore } from '@glyphp/client'
 import type { CardDiff } from '@glyphp/types'
 
 export interface AuditResult {
@@ -6,16 +6,21 @@ export interface AuditResult {
   report: string
 }
 
+const HOME = process.env.HOME || process.env.USERPROFILE || '.'
+
 /**
  * Default location of the persisted pending-audit queue. Override per command
  * with --file. Kept under the home directory so the CLI behaves the same from
  * any working directory.
  */
-const DEFAULT_QUEUE_FILE = `${process.env.HOME || process.env.USERPROFILE || '.'}/.glyph/pending-audits.json`
+const DEFAULT_QUEUE_FILE = `${HOME}/.glyph/pending-audits.json`
+
+/** Default pin store, the same file `glyph pins` / `glyph approve` use. */
+const DEFAULT_PIN_FILE = `${HOME}/.glyph/pins.json`
 
 /** Renders one CardDiff as indented field-change lines. */
 function renderDiff(diff: CardDiff): string[] {
-  if (!diff.changed) return ['    (no field changes)']
+  if (diff.changes.length === 0) return ['    (no classified field changes)']
   const width = Math.max(...diff.changes.map((c) => c.field.length))
   return diff.changes.map((c) => {
     const tag = c.severity === 'breaking' ? 'BREAKING' : 'review  '
@@ -24,31 +29,55 @@ function renderDiff(diff: CardDiff): string[] {
 }
 
 /**
- * Lists the tool updates an agent has parked for audit. Read-only: it inspects
- * the persisted queue and shows each entry's diff so a human can review and
- * approve (with `glyph approve`) or leave it to the autonomous runner. `ok` is
- * false when any parked update carries a breaking change awaiting review.
+ * Lists the tool updates an agent has parked for audit. Read-only. Each
+ * entry's diff is recomputed against the current pin (the same check the
+ * client's autonomous audit runs, `checkPendingDiff`), so the human sees what
+ * actually changed rather than what the queue file claims. An entry that
+ * cannot be verified (no pin, a stored diff that disagrees with the recomputed
+ * one, changes the diff cannot classify, a later approval) is flagged and
+ * shows the reasons. `ok` is false when any parked update carries a breaking
+ * change awaiting review or could not be verified.
  */
-export async function runAuditList(options?: { file?: string }): Promise<AuditResult> {
+export async function runAuditList(options?: {
+  file?: string
+  pinsFile?: string
+}): Promise<AuditResult> {
   const queue = new FilePendingAuditQueue(options?.file ?? DEFAULT_QUEUE_FILE)
+  const pins = new FilePinStore(options?.pinsFile ?? DEFAULT_PIN_FILE)
   const entries = await queue.list()
   if (entries.length === 0) {
     return { ok: true, report: 'No pending audits. Tool updates are all reviewed.' }
   }
 
-  let anyBreaking = false
+  let allClear = true
   const lines = ['Pending tool updates awaiting audit:']
   for (const entry of entries) {
-    const breaking = entry.diff.requiresApproval
-    if (breaking) anyBreaking = true
-    const verdict = breaking ? 'BREAKING — needs review' : 'review-only'
+    const check = checkPendingDiff(entry, await pins.get(entry.toolName))
+    const breaking = check.diff.requiresApproval
+    if (breaking || !check.verified) allClear = false
+    const verdict = !check.verified
+      ? 'UNVERIFIED — needs review'
+      : breaking
+        ? 'BREAKING — needs review'
+        : 'review-only'
     lines.push(`  ${entry.toolName.padEnd(28)} ${verdict}`)
     lines.push(`    new id:    ${entry.newCard.id}`)
     lines.push(`    detected:  ${entry.detectedAt}`)
-    if (entry.diff.keyChanged) lines.push('    keyChanged: yes')
-    lines.push(...renderDiff(entry.diff))
+    if (check.diff.keyChanged) lines.push('    keyChanged: yes')
+    for (const note of check.notes) lines.push(`    ! ${note}`)
+    if (check.recomputed) {
+      lines.push('    diff (recomputed against the current pin):')
+      lines.push(...renderDiff(check.diff))
+      if (check.storedDiffMismatch) {
+        lines.push('    diff stored in the queue (does not match):')
+        lines.push(...renderDiff(entry.diff))
+      }
+    } else {
+      lines.push('    diff stored in the queue (unverified):')
+      lines.push(...renderDiff(entry.diff))
+    }
   }
   lines.push('')
   lines.push('Review a card and run `glyph approve <card>` to promote it.')
-  return { ok: !anyBreaking, report: lines.join('\n') }
+  return { ok: allClear, report: lines.join('\n') }
 }

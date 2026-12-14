@@ -26,6 +26,7 @@ import { PROTOCOL_VERSION } from '@glyphp/types'
 import { SigstoreVerifier, SlsaVerifier } from './attestation.js'
 import type { PendingAuditEntry, PendingAuditQueue } from './audit-queue.js'
 import { MemoryPendingAuditQueue } from './audit-queue.js'
+import { checkPendingDiff, diffExplainsContent } from './pending-diff.js'
 import type { PinStore } from './pins.js'
 import type { AuditDecision, AutoPromotionPolicy } from './promotion-policy.js'
 import { evaluatePromotion } from './promotion-policy.js'
@@ -37,6 +38,8 @@ export type { PendingAuditEntry, PendingAuditQueue } from './audit-queue.js'
 export { MemoryPendingAuditQueue } from './audit-queue.js'
 export { FilePendingAuditQueue } from './file-audit-queue.js'
 export { FilePinStore } from './file-pin-store.js'
+export type { PendingDiffCheck } from './pending-diff.js'
+export { checkPendingDiff, diffExplainsContent } from './pending-diff.js'
 export type { PinStore } from './pins.js'
 export { MemoryPinStore } from './pins.js'
 export type { AuditDecision, AutoPromotionPolicy } from './promotion-policy.js'
@@ -167,12 +170,23 @@ export interface AuditReport {
    */
   diff: CardDiff
   /**
-   * True when every applicable check passed, including that the stored diff
-   * matches the one recomputed against the current pin.
+   * True when every applicable check passed, including the parked-entry checks
+   * of {@link checkPendingDiff}: a current, unrevoked pin approved before the
+   * update was parked, a stored diff that matches the recomputed one, and a
+   * diff that explains the whole content change.
    */
   ok: boolean
   /** Human-readable notes for any failed check. */
   notes: string[]
+}
+
+/** An audit report together with exactly what it was judged on. Internal. */
+interface AuditedEntry {
+  report: AuditReport
+  /** Snapshot of the parked card the report describes; the only card promotable on it. */
+  card: GlyphCard
+  /** The pin the diff was computed against, read once during the audit. */
+  basePin: Pin | undefined
 }
 
 /** Configuration for provider trust enforcement. See TRUSTREG-002. */
@@ -505,7 +519,9 @@ export class GlyphClient {
    * is the explicit human-approval step — only call it after review.
    *
    * Approving a tool that is currently revoked requires `{ reinstate: true }`,
-   * so a revocation can never be cleared by accident.
+   * so a revocation can never be cleared by accident. Approving also drops any
+   * update parked for the tool in this client's pending-audit queue: the human
+   * decision supersedes it.
    */
   async approveCard(card: GlyphCard, options?: { reinstate?: boolean }): Promise<Pin> {
     if (!card.signature || !verifyGlyph(card)) {
@@ -522,6 +538,9 @@ export class GlyphClient {
       card,
     }
     await store.set(pin)
+    // A human decision supersedes anything parked for this tool: an update
+    // queued before it must not be promoted on top of it later.
+    await this.pendingAuditQueue?.remove(card.name)
     return pin
   }
 
@@ -529,7 +548,8 @@ export class GlyphClient {
    * Revokes a tool: marks its pin so call() refuses it even if the card still
    * matches. Idempotent. Throws if the tool has no pin — an un-pinned tool is
    * already blocked, so there is nothing to revoke. A revoked tool is cleared
-   * only by `approveCard(card, { reinstate: true })`.
+   * only by `approveCard(card, { reinstate: true })`. Revoking also drops any
+   * update parked for the tool in this client's pending-audit queue.
    */
   async revokeTool(toolName: string, reason?: string): Promise<Pin> {
     const store = this.requirePins()
@@ -539,13 +559,18 @@ export class GlyphClient {
         `No pin for "${toolName}" — an unapproved tool is already blocked; nothing to revoke`,
       )
     }
-    if (pin.revokedAt) return pin
+    // A revocation also discards any update parked for the tool.
+    if (pin.revokedAt) {
+      await this.pendingAuditQueue?.remove(toolName)
+      return pin
+    }
     const revoked: Pin = {
       ...pin,
       revokedAt: new Date().toISOString(),
       revokeReason: reason,
     }
     await store.set(revoked)
+    await this.pendingAuditQueue?.remove(toolName)
     return revoked
   }
 
@@ -749,13 +774,16 @@ export class GlyphClient {
     // review-only change is gated like any other change (thrown below, or
     // parked when resilientUpdates is on). Breaking changes — key swaps, risk
     // escalation, schema changes — always require explicit re-approval.
+    // The diff must also explain the whole content change: a key diffCards
+    // does not classify (e.g. a new `cost.note`) changes the id without being
+    // recorded, and must never ride along as "review-only".
     if (
       this.autoApproveReviewChanges &&
       inspection.status === 'changed' &&
       inspection.diff &&
       !inspection.diff.requiresApproval
     ) {
-      if (inspection.pin) {
+      if (inspection.pin && diffExplainsContent(inspection.pin.card, card, inspection.diff)) {
         const updated: Pin = { ...inspection.pin, card, approvedAt: new Date().toISOString() }
         await this.pins.set(updated)
         return
@@ -836,32 +864,25 @@ export class GlyphClient {
    * Audits every parked update and promotes the ones the policy allows. A
    * promotion re-pins the tool to its new card and removes it from the queue.
    * The invariant holds throughout: an update is promoted only after its audit
-   * passes and the policy is satisfied — never before. Returns one decision
-   * per parked update.
+   * passes and the policy is satisfied — never before. What gets pinned is the
+   * exact card snapshot the audit judged, and only if, at write time, the queue
+   * still holds that card and the pin is still the base the audit diffed
+   * against. Returns one decision per parked update.
    */
   async processAudits(): Promise<AuditDecision[]> {
     if (!this.resilientUpdates || !this.pendingAuditQueue) return []
-    const reports = await this.auditPending()
+    const audited = await this.auditPendingEntries()
     const decisions: AuditDecision[] = []
-    for (const report of reports) {
+    for (const { report, card, basePin } of audited) {
       const { promote, reasons } = this.autoPromotionPolicy
         ? evaluatePromotion(report, this.autoPromotionPolicy)
         : { promote: false, reasons: ['no auto-promotion policy configured'] }
 
       let promoted = false
-      if (promote && this.pins) {
-        const entry = await this.pendingAuditQueue.get(report.toolName)
-        const pin = await this.pins.get(report.toolName)
-        // Promote only the exact card that was audited, and never a revoked tool.
-        if (entry && entry.newCard.id === report.newCardId && !pin?.revokedAt) {
-          await this.pins.set({
-            toolName: report.toolName,
-            approvedAt: new Date().toISOString(),
-            card: entry.newCard,
-          })
-          await this.pendingAuditQueue.remove(report.toolName)
-          promoted = true
-        }
+      if (promote && this.pins && basePin) {
+        const withheld = await this.promoteAudited(report.toolName, card, basePin)
+        if (withheld) reasons.push(withheld)
+        else promoted = true
       }
 
       const decision: AuditDecision = { report, promoted, reasons }
@@ -872,22 +893,75 @@ export class GlyphClient {
   }
 
   /**
+   * Pins `card`, the exact snapshot the audit judged, provided nothing it was
+   * judged on moved while the audit ran. Returns the reason when it does not
+   * promote. Both re-reads happen before the write with no await in between,
+   * so within this process nothing can interleave between the last check and
+   * `pins.set()`. (The PinStore interface has no compare-and-set, so a write
+   * from another process sharing a FilePinStore can still race the write.)
+   */
+  private async promoteAudited(
+    toolName: string,
+    card: GlyphCard,
+    basePin: Pin,
+  ): Promise<string | undefined> {
+    const queue = this.pendingAuditQueue
+    const pins = this.pins
+    if (!queue || !pins) return 'no pin store or queue'
+    // The parked entry must still hold the card that was audited, compared on
+    // its full content (id, publicKey, signature and every other field): the
+    // id excludes publicKey, so an id match alone would let a key-swapped copy
+    // parked during the audit ride on this report.
+    const current = await queue.get(toolName)
+    if (!current || canonicalHash(current.newCard) !== canonicalHash(card)) {
+      return 'the parked update changed while it was being audited; it needs its own audit'
+    }
+    // The pin must still be the base the audit diffed against. A human
+    // approval (or revocation) made meanwhile wins over the automation.
+    const pin = await pins.get(toolName)
+    if (
+      !pin ||
+      pin.revokedAt ||
+      pin.card.id !== basePin.card.id ||
+      pin.card.publicKey !== basePin.card.publicKey
+    ) {
+      return 'the pin changed while the update was being audited; a human decision supersedes the audit'
+    }
+    await pins.set({ toolName, approvedAt: new Date().toISOString(), card })
+    // Drop the entry only if it still holds the promoted card.
+    const after = await queue.get(toolName)
+    if (after && canonicalHash(after.newCard) === canonicalHash(card)) await queue.remove(toolName)
+    return undefined
+  }
+
+  /**
    * Re-verifies every parked tool update and returns a report per entry. This
    * is a read-only primitive: it checks the new card's signature, any signed
    * update manifest, and any attestation, but it does NOT promote the update
    * or drain the queue. Promotion is a separate, policy-gated decision.
    */
   async auditPending(): Promise<AuditReport[]> {
-    const entries = (await this.pendingAuditQueue?.list()) ?? []
-    const reports: AuditReport[] = []
-    for (const entry of entries) {
-      reports.push(await this.auditEntry(entry))
-    }
-    return reports
+    return (await this.auditPendingEntries()).map((a) => a.report)
   }
 
-  /** Audits a single parked update. See {@link auditPending}. */
-  private async auditEntry(entry: PendingAuditEntry): Promise<AuditReport> {
+  /** Audits every parked update, keeping what each report was judged on. */
+  private async auditPendingEntries(): Promise<AuditedEntry[]> {
+    const entries = (await this.pendingAuditQueue?.list()) ?? []
+    const audited: AuditedEntry[] = []
+    for (const entry of entries) {
+      audited.push(await this.auditEntry(entry))
+    }
+    return audited
+  }
+
+  /**
+   * Audits a single parked update. See {@link auditPending}. The entry is
+   * snapshotted first, and every check runs on the snapshot and on one read of
+   * the pin, so the report describes exactly `card` judged against `basePin`.
+   * processAudits() promotes that snapshot and nothing else.
+   */
+  private async auditEntry(parked: PendingAuditEntry): Promise<AuditedEntry> {
+    const entry = structuredClone(parked)
     const notes: string[] = []
 
     // 1. The new card's own signature and content hash must verify.
@@ -895,17 +969,12 @@ export class GlyphClient {
     if (!signatureValid) notes.push('card signature/content hash failed verification')
 
     // 2. An optional signed update manifest must verify (getManifest already
-    // checks self-consistency + the pinned key) and describe THIS update.
+    // checks self-consistency + the pinned key). Whether it describes THIS
+    // update is checked below, against the same pin the diff is taken from.
+    let fetchedManifest: UpdateManifest | undefined
     let manifest: AuditReport['manifest'] = 'absent'
     try {
-      const m = await this.getManifest(entry.toolName)
-      if (m) {
-        const pin = this.pins ? await this.pins.get(entry.toolName) : undefined
-        const describesUpdate =
-          m.newCardId === entry.newCard.id && (!pin || m.previousCardId === pin.card.id)
-        manifest = describesUpdate ? 'valid' : 'invalid'
-        if (!describesUpdate) notes.push('manifest does not describe this update')
-      }
+      fetchedManifest = await this.getManifest(entry.toolName)
     } catch {
       manifest = 'invalid'
       notes.push('manifest failed verification')
@@ -918,59 +987,37 @@ export class GlyphClient {
       if (attestation === 'invalid') notes.push('attestation rejected by all verifiers')
     }
 
-    // 4. The diff is recomputed from the current pin, never taken from the
-    // queue entry: a persisted queue can be stale or edited, and a stored diff
-    // claiming a harmless change must not decide promotion of a card that
-    // actually changes its contract. See {@link recomputeDiff}.
-    const { diff, diffVerified } = await this.recomputeDiff(entry, notes)
+    // 4. The base: one read of the current pin, after every await above.
+    const basePin = this.pins ? await this.pins.get(entry.toolName) : undefined
+    if (fetchedManifest) {
+      const describesUpdate =
+        fetchedManifest.newCardId === entry.newCard.id &&
+        (!basePin || fetchedManifest.previousCardId === basePin.card.id)
+      manifest = describesUpdate ? 'valid' : 'invalid'
+      if (!describesUpdate) notes.push('manifest does not describe this update')
+    }
 
-    const ok = signatureValid && manifest !== 'invalid' && attestation !== 'invalid' && diffVerified
+    // 5. The diff is recomputed from that pin, never taken from the queue
+    // entry, and must explain the whole content change. See checkPendingDiff.
+    const check = checkPendingDiff(entry, basePin)
+    notes.push(...check.notes)
+
+    const ok =
+      signatureValid && manifest !== 'invalid' && attestation !== 'invalid' && check.verified
     return {
-      toolName: entry.toolName,
-      newCardId: entry.newCard.id,
-      signatureValid,
-      manifest,
-      attestation,
-      diff,
-      ok,
-      notes,
+      report: {
+        toolName: entry.toolName,
+        newCardId: entry.newCard.id,
+        signatureValid,
+        manifest,
+        attestation,
+        diff: check.diff,
+        ok,
+        notes,
+      },
+      card: entry.newCard,
+      basePin,
     }
-  }
-
-  /**
-   * Recomputes a parked update's diff as `diffCards(currentPin.card, newCard)`.
-   * `diffVerified` is false, with a note, when:
-   * - the parked card is filed under another tool's name;
-   * - there is no current pin (nothing to diff against, and a promotion would
-   *   amount to a first approval, which is never automatic); the stored diff
-   *   is returned for display only;
-   * - the recomputed diff differs from the one stored at parking time: either
-   *   the pin moved since (a human approved something else, so the parked
-   *   update was judged against a base that no longer governs), or the entry
-   *   was altered. Neither is promotable. The next call() that sees the card
-   *   parks it again with a fresh diff.
-   */
-  private async recomputeDiff(
-    entry: PendingAuditEntry,
-    notes: string[],
-  ): Promise<{ diff: CardDiff; diffVerified: boolean }> {
-    if (entry.newCard.name !== entry.toolName) {
-      notes.push(`parked card is named "${entry.newCard.name}", not "${entry.toolName}"`)
-      return { diff: entry.diff, diffVerified: false }
-    }
-    const pin = this.pins ? await this.pins.get(entry.toolName) : undefined
-    if (!pin) {
-      notes.push('no current pin to diff against; the stored diff is unverified')
-      return { diff: entry.diff, diffVerified: false }
-    }
-    const diff = diffCards(pin.card, entry.newCard)
-    if (canonicalHash(diff) !== canonicalHash(entry.diff)) {
-      notes.push(
-        'stored diff does not match the diff recomputed against the current pin (the pin moved since the update was parked, or the queue entry was altered)',
-      )
-      return { diff, diffVerified: false }
-    }
-    return { diff, diffVerified: true }
   }
 
   /** True when any registered verifier trusts the card's attestation. */

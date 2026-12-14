@@ -176,9 +176,14 @@ async function setup(policy?: AutoPromotionPolicy, newCard?: GlyphCard) {
   const v1 = makeCard({ keyPair })
   const v2 = newCard ?? breakingV2(keyPair)
   const pins = new MemoryPinStore()
-  await pins.set({ toolName: v1.name, approvedAt: '', card: v1 })
+  await pins.set({ toolName: v1.name, approvedAt: '2026-01-01T00:00:00.000Z', card: v1 })
   const queue = new MemoryPendingAuditQueue()
-  queue.enqueue({ toolName: v2.name, newCard: v2, diff: diffCards(v1, v2), detectedAt: '' })
+  queue.enqueue({
+    toolName: v2.name,
+    newCard: v2,
+    diff: diffCards(v1, v2),
+    detectedAt: '2026-01-02T00:00:00.000Z',
+  })
   const client = new GlyphClient({
     baseUrl: 'http://glyph',
     fetch: serve(v2),
@@ -213,13 +218,13 @@ test('processAudits: a tampered update is never promoted, even under a permissiv
   const v2 = breakingV2(keyPair)
   const tampered: GlyphCard = { ...v2, intent: 'a different intent' } // signature now stale
   const pins = new MemoryPinStore()
-  await pins.set({ toolName: v1.name, approvedAt: '', card: v1 })
+  await pins.set({ toolName: v1.name, approvedAt: '2026-01-01T00:00:00.000Z', card: v1 })
   const queue = new MemoryPendingAuditQueue()
   queue.enqueue({
     toolName: v1.name,
     newCard: tampered,
     diff: diffCards(v1, tampered),
-    detectedAt: '',
+    detectedAt: '2026-01-02T00:00:00.000Z',
   })
   const client = new GlyphClient({
     baseUrl: 'http://glyph',

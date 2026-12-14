@@ -94,11 +94,16 @@ test('audit: a stored diff claiming only cost.latency cannot promote an input-sc
     requiresApproval: false,
   }
   const pins = new MemoryPinStore()
-  await pins.set({ toolName: v1.name, approvedAt: '', card: v1 })
+  await pins.set({ toolName: v1.name, approvedAt: '2026-01-01T00:00:00.000Z', card: v1 })
 
   for (const policy of [{ allowReviewChanges: true }, PERMISSIVE]) {
     const queue = new MemoryPendingAuditQueue()
-    queue.enqueue({ toolName: v2.name, newCard: v2, diff: forged, detectedAt: '' })
+    queue.enqueue({
+      toolName: v2.name,
+      newCard: v2,
+      diff: forged,
+      detectedAt: '2026-01-02T00:00:00.000Z',
+    })
     const c = client(pins, queue, policy)
 
     const [decision] = await c.processAudits()
@@ -123,7 +128,7 @@ test('audit: the recomputed diff alone blocks the forged entry under allowReview
   const v1 = makeCard(k)
   const v2 = makeCard(k, { input: { type: 'string' } })
   const pins = new MemoryPinStore()
-  await pins.set({ toolName: v1.name, approvedAt: '', card: v1 })
+  await pins.set({ toolName: v1.name, approvedAt: '2026-01-01T00:00:00.000Z', card: v1 })
   const queue = new MemoryPendingAuditQueue()
   queue.enqueue({
     toolName: v2.name,
@@ -135,7 +140,7 @@ test('audit: the recomputed diff alone blocks the forged entry under allowReview
       changes: [{ field: 'cost.latency', severity: 'review', before: 'fast', after: 'slow' }],
       requiresApproval: false,
     },
-    detectedAt: '',
+    detectedAt: '2026-01-02T00:00:00.000Z',
   })
   const [decision] = await client(pins, queue, { allowReviewChanges: true }).processAudits()
   assert.equal(decision.promoted, false)
@@ -148,13 +153,18 @@ test('audit: an update parked against a pin that has since moved is not promoted
   const v1 = makeCard(k)
   const v2 = makeCard(k, { intent: 'Refund a payment to the original method' })
   const pins = new MemoryPinStore()
-  await pins.set({ toolName: v1.name, approvedAt: '', card: v1 })
+  await pins.set({ toolName: v1.name, approvedAt: '2026-01-01T00:00:00.000Z', card: v1 })
   const queue = new MemoryPendingAuditQueue()
   // Parked honestly against v1...
-  queue.enqueue({ toolName: v2.name, newCard: v2, diff: diffCards(v1, v2), detectedAt: '' })
+  queue.enqueue({
+    toolName: v2.name,
+    newCard: v2,
+    diff: diffCards(v1, v2),
+    detectedAt: '2026-01-02T00:00:00.000Z',
+  })
   // ...then a human approved a different card, so v1 no longer governs.
   const v1b = makeCard(k, { tags: ['billing', 'refunds'] })
-  await pins.set({ toolName: v1.name, approvedAt: '', card: v1b })
+  await pins.set({ toolName: v1.name, approvedAt: '2026-01-03T00:00:00.000Z', card: v1b })
 
   const [decision] = await client(pins, queue, PERMISSIVE).processAudits()
   assert.equal(decision.promoted, false)
@@ -170,7 +180,12 @@ test('audit: a parked update for a tool with no current pin is not promoted', as
   const v2 = makeCard(k, { intent: 'Refund a payment, faster' })
   const pins = new MemoryPinStore() // no pin for the tool
   const queue = new MemoryPendingAuditQueue()
-  queue.enqueue({ toolName: v2.name, newCard: v2, diff: diffCards(v1, v2), detectedAt: '' })
+  queue.enqueue({
+    toolName: v2.name,
+    newCard: v2,
+    diff: diffCards(v1, v2),
+    detectedAt: '2026-01-02T00:00:00.000Z',
+  })
 
   const [decision] = await client(pins, queue, PERMISSIVE).processAudits()
   assert.equal(decision.promoted, false)
@@ -184,9 +199,14 @@ test('audit: a parked card filed under another tool name is not promoted', async
   const v1 = makeCard(k)
   const other = makeCard(k, { name: 'delete-account', intent: 'Delete an account' })
   const pins = new MemoryPinStore()
-  await pins.set({ toolName: v1.name, approvedAt: '', card: v1 })
+  await pins.set({ toolName: v1.name, approvedAt: '2026-01-01T00:00:00.000Z', card: v1 })
   const queue = new MemoryPendingAuditQueue()
-  queue.enqueue({ toolName: v1.name, newCard: other, diff: diffCards(v1, other), detectedAt: '' })
+  queue.enqueue({
+    toolName: v1.name,
+    newCard: other,
+    diff: diffCards(v1, other),
+    detectedAt: '2026-01-02T00:00:00.000Z',
+  })
 
   const [decision] = await client(pins, queue, PERMISSIVE).processAudits()
   assert.equal(decision.promoted, false)
@@ -209,13 +229,13 @@ test('audit: an honest entry still verifies after a round-trip through FilePendi
       'precondition: the stored diff carries an undefined before',
     )
     const pins = new MemoryPinStore()
-    await pins.set({ toolName: v1.name, approvedAt: '', card: v1 })
+    await pins.set({ toolName: v1.name, approvedAt: '2026-01-01T00:00:00.000Z', card: v1 })
     const path = join(dir, 'pending.json')
     await new FilePendingAuditQueue(path).enqueue({
       toolName: v2.name,
       newCard: v2,
       diff,
-      detectedAt: '',
+      detectedAt: '2026-01-02T00:00:00.000Z',
     })
 
     const [decision] = await client(pins, new FilePendingAuditQueue(path), {

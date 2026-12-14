@@ -106,7 +106,7 @@ test('auditPending: a validly-signed update reports signatureValid and ok', asyn
   const v1 = makeCard({ keyPair })
   const v2 = breakingV2(keyPair)
   const pins = new MemoryPinStore()
-  await pins.set({ toolName: v1.name, approvedAt: '', card: v1 })
+  await pins.set({ toolName: v1.name, approvedAt: '2026-01-01T00:00:00.000Z', card: v1 })
   const queue = new MemoryPendingAuditQueue()
   queue.enqueue(entry(v1, v2))
 
@@ -134,7 +134,7 @@ test('auditPending: a tampered card reports signatureValid false and ok false', 
   // Tamper the content after signing — id/signature are now stale.
   const tampered: GlyphCard = { ...v2, intent: 'a different intent' }
   const pins = new MemoryPinStore()
-  await pins.set({ toolName: v1.name, approvedAt: '', card: v1 })
+  await pins.set({ toolName: v1.name, approvedAt: '2026-01-01T00:00:00.000Z', card: v1 })
   const queue = new MemoryPendingAuditQueue()
   queue.enqueue(entry(v1, tampered))
 
@@ -156,7 +156,7 @@ test('auditPending: a valid signed manifest describing the update is reported va
   const v1 = makeCard({ keyPair })
   const v2 = breakingV2(keyPair)
   const pins = new MemoryPinStore()
-  await pins.set({ toolName: v1.name, approvedAt: '', card: v1 })
+  await pins.set({ toolName: v1.name, approvedAt: '2026-01-01T00:00:00.000Z', card: v1 })
   const queue = new MemoryPendingAuditQueue()
   queue.enqueue(entry(v1, v2))
 
@@ -183,7 +183,7 @@ test('auditPending: a manifest that describes a different update is reported inv
   const v1 = makeCard({ keyPair })
   const v2 = breakingV2(keyPair)
   const pins = new MemoryPinStore()
-  await pins.set({ toolName: v1.name, approvedAt: '', card: v1 })
+  await pins.set({ toolName: v1.name, approvedAt: '2026-01-01T00:00:00.000Z', card: v1 })
   const queue = new MemoryPendingAuditQueue()
   queue.enqueue(entry(v1, v2))
 
@@ -211,7 +211,7 @@ test('auditPending: does not mutate the pin or drain the queue', async () => {
   const v1 = makeCard({ keyPair })
   const v2 = breakingV2(keyPair)
   const pins = new MemoryPinStore()
-  await pins.set({ toolName: v1.name, approvedAt: '', card: v1 })
+  await pins.set({ toolName: v1.name, approvedAt: '2026-01-01T00:00:00.000Z', card: v1 })
   const queue = new MemoryPendingAuditQueue()
   queue.enqueue(entry(v1, v2))
 
