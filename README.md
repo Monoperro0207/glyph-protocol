@@ -282,9 +282,11 @@ hostile output can smuggle instructions. As of protocol `1.0`, Glyph treats
 tool output as **inert data — never instructions** in two layers.
 
 **Server-side sanitization.** Before delivery, the server strips provably
-invisible or dangerous characters from every string in a result — the Unicode
-tag block, zero-width characters, bidirectional overrides, C0/C1 controls —
-and applies NFKC normalization. The `SealedEnvelope` carries an `inspection`
+invisible or dangerous characters from every string in a result — every
+Unicode default-ignorable code point (the tag block, zero-width characters,
+variation selectors, bidirectional controls and the rest), C0/C1 controls —
+and applies NFKC normalization; the exact table is in
+[`spec/protocol.md` §8.3](spec/protocol.md#83-inert-data-sanitization). The `SealedEnvelope` carries an `inspection`
 report of exactly what was removed, and the signed `CallReceipt` commits to it
 via `inspectionHash`, so the cleaning is tamper-evident. `@glyphp/core`
 exports the same step as a pure `sanitize()`.

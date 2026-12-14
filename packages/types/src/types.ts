@@ -185,7 +185,16 @@ export interface GlyphError {
 /**
  * One category of neutralization applied by sanitize() to one string field.
  * `path` is a JSON-Pointer to the field; `count` is the number of affected
- * code points.
+ * code points. The code points behind each `kind` are fixed by
+ * spec/protocol.md §8.3:
+ * - `unicode-tags`: the tag block U+E0000–E007F.
+ * - `zero-width`: every other Default_Ignorable_Code_Point that is not a
+ *   bidi control — zero-width and format characters, soft hyphen, variation
+ *   selectors, Hangul fillers, … — plus the interlinear annotation controls
+ *   U+FFF9–FFFB.
+ * - `bidi-override`: bidi marks, embeddings, overrides and isolates.
+ * - `control-char`: C0/C1 controls except tab, line feed, carriage return.
+ * - `nfkc-normalized`: code points changed by NFKC normalization.
  */
 export interface SanitizationFinding {
   path: string

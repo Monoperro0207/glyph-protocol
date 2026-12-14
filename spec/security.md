@@ -59,11 +59,15 @@ to the handler via its context (`{ signal }`).
 ## Inert tool output
 
 Tool output is treated as data, never instructions. The server sanitizes every
-call result before delivery — stripping invisible Unicode (the tag block,
-zero-width characters, bidirectional overrides) and C0/C1 control characters,
-then applying NFKC normalization — and reports what it removed in the
-envelope's `inspection` field. This deterministically defuses
-invisible-character injection vectors. It does **not** stop a model from
+call result before delivery — stripping every Unicode default-ignorable code
+point (the tag block, zero-width and other format characters, variation
+selectors, Hangul fillers, bidirectional controls), the interlinear annotation
+controls and C0/C1 control characters, then applying NFKC normalization — and
+reports what it removed in the envelope's `inspection` field. The exact
+code-point table is normative in [`protocol.md` §8.3](protocol.md#83-inert-data-sanitization).
+This deterministically defuses invisible-character injection and smuggling
+vectors, including bytes hidden as variation selectors after an emoji. It
+does **not** sanitize object keys, and it does **not** stop a model from
 obeying visible instructions embedded in a payload; see [`trust.md`](trust.md)
 for that boundary.
 

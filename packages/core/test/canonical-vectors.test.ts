@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { canonicalHash, canonicalize } from '../src/index.js'
+import { canonicalHash, canonicalize, sanitize } from '../src/index.js'
 
 // The TS SDK is the reference implementation, but it must still be *checked*
 // against the shared vectors — especially the raw-JSON (`inputJson`) cases
@@ -30,6 +30,17 @@ test('canonicalize matches the shared reference vectors', () => {
 test('canonicalHash matches the shared reference vectors', () => {
   for (const c of loadCases('hashing-vectors.json')) {
     assert.equal(canonicalHash(caseInput(c)), c.sha256, c.name)
+  }
+})
+
+test('sanitize matches the shared reference vectors', () => {
+  const cases = JSON.parse(readFileSync(join(vectorsDir, 'sanitize-vectors.json'), 'utf8'))
+    .cases as Array<{ name: string; input: unknown; output: unknown; report: unknown }>
+  assert.ok(cases.length > 0, 'no sanitize vectors')
+  for (const c of cases) {
+    const { value, report } = sanitize(c.input)
+    assert.deepEqual(value, c.output, `${c.name}: output`)
+    assert.deepEqual(report, c.report, `${c.name}: report`)
   }
 })
 

@@ -27,7 +27,7 @@ assets. Compromise of any of them is in scope.
 | **Provider key pair** | Provider | Operator-controlled storage; the key registry tracks rotation/revocation with chained signatures |
 | **Key registry** (`GET /keys`) | Provider | Self-signature by the active key; consumer pins genesis fingerprint |
 | **Pin store** (consumer-side approved cards) | Consumer | Local file (`FilePinStore`) or in-memory store; revocation is a first-class state |
-| **Inert tool output** (payloads from upstream MCP/OpenAPI/handler) | Server | `sanitize()` removes Unicode-tags / zero-width / bidi-override / control chars / NFKC; the receipt commits to the sanitization report hash |
+| **Inert tool output** (payloads from upstream MCP/OpenAPI/handler) | Server | `sanitize()` removes every Unicode default-ignorable code point (tags, zero-width, variation selectors, bidi controls, …) and control chars, then applies NFKC ([`protocol.md` §8.3](protocol.md#83-inert-data-sanitization)); the receipt commits to the sanitization report hash |
 | **MCP / OpenAPI upstream** | Adapter | Output validation against the declared card output schema (502 OUTPUT_VALIDATION_FAILED on mismatch) |
 | **Hermes-style sandbox workspace** | Server operator | `createJail()` resolves the full symlink chain on every read/write |
 
@@ -110,7 +110,7 @@ boundary it cannot cross — see §6 "Out of scope".
 
 | Threat | Mitigation |
 |---|---|
-| A hostile glyph output smuggles a prompt-injection prompt into the model | Server-side `sanitize()` strips Unicode-tags, zero-width characters, bidi-override and control characters; the inspection report is signed; the client-side `renderEnvelope()` + `dataPreamble()` wraps payloads as inert data with a trusted system preamble. |
+| A hostile glyph output smuggles a prompt-injection prompt into the model | Server-side `sanitize()` strips every default-ignorable code point (Unicode tags, zero-width characters, variation selectors used to hide bytes after an emoji, Hangul fillers, bidi controls) and control characters; the inspection report is signed; the client-side `renderEnvelope()` + `dataPreamble()` wraps payloads as inert data with a trusted system preamble. |
 | A handler leaks data it should not return (incorrect implementation) | Output schema validation in the adapter or via `defineGlyph({ output })` rejects the response with `502 OUTPUT_VALIDATION_FAILED`. The protocol cannot stop a *valid* schema match from carrying sensitive content — that is a handler-design concern (see §6). |
 | Confirmation token discloses the input it was prepared for | The token is opaque to the wire; the input is canonical-hashed before binding, not stored on the ticket. |
 | A revoked key continues to authenticate cards | The key registry advertises `revokedAt`; consumers must reject cards or receipts whose signing key is revoked with `401 KEY_REVOKED`. |

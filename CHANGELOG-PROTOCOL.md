@@ -5,6 +5,44 @@ CHANGELOGs in each `packages/*/CHANGELOG.md`. The wire version is the
 `PROTOCOL_VERSION` constant in `@glyphp/types` — clients and servers must
 agree on it at the handshake.
 
+## 1.0 — 2026-12-14 update: sanitizer covers all default-ignorable code points
+
+Wire protocol stays `1.0`. This is an additive, server-side behavior change:
+no new finding kinds, no schema change, no new error codes.
+
+- **What changed.** `sanitize()` now removes every Unicode
+  `Default_Ignorable_Code_Point` plus the interlinear annotation controls
+  U+FFF9–FFFB, from a fixed code-point table that is now normative in
+  [`spec/protocol.md` §8.3](spec/protocol.md#83-inert-data-sanitization).
+  Previously it removed only the tag block, U+200B–200D, U+FEFF, the bidi
+  embeddings/overrides/isolates and C0/C1 controls, so variation selectors
+  (U+FE00–FE0F, U+E0100–E01EF — the usual carrier for bytes hidden after an
+  emoji), U+2060–2064, the soft hyphen, U+200E/200F, U+061C, U+180E,
+  U+FFF9–FFFB, U+206A–206F and the Hangul fillers passed through. U+3164 and
+  U+FFA0 used to be folded by NFKC into U+1160, which is still an invisible
+  filler; they are now removed before NFKC.
+- **Kinds.** New removals are reported under the existing kinds:
+  `bidi-override` for U+061C and U+200E–200F, `zero-width` for the rest.
+- **Accepted side effect.** Removing U+FE0F (U+200D was already removed)
+  turns emoji presentation and ZWJ sequences into their components in text
+  presentation. Directional marks and glyph-variant selectors are lost; no
+  visible character changes.
+- **Receipts.** Old receipts still verify: `inspectionHash` commits to the
+  report the server actually sent, and `outputHash` to the payload it actually
+  sent, whichever version of the table produced them.
+- **Consumers.** A consumer that re-runs `sanitize()` on a payload received
+  from an older server may now see further removals (and a non-empty report)
+  where the older server reported none. That reflects the wider table, not
+  tampering; compare against the envelope's own `inspection` to check the
+  receipt.
+- **Cross-SDK note.** Before this change the Go and Python SDKs already
+  removed U+2060 WORD JOINER (as `zero-width`) while the TypeScript reference
+  did not, so the SDKs disagreed on payloads containing U+2060 (no shared
+  vector covered it). All SDKs now
+  implement the same table, checked by new cases in
+  `spec/canonical/sanitize-vectors.json` (existing case names and order are
+  unchanged; new cases are appended).
+
 ## 1.0 — 2026-05-24 (updated 2026-05-25)
 
 First stable wire-protocol line. Released with the v1.0 stable SDK line

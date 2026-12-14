@@ -202,18 +202,74 @@ This change is documented in [RFC-0005](rfcs/RFC-0005-receipt-callid.md).
 Receipts at 0.2 (where `callId` could be client-controlled) remain valid
 but are no longer produced by the reference server.
 
-Tool output is **data, never instructions**. Before delivery the server strips
-provably-invisible and dangerous characters from every string in the payload —
-the Unicode tag block, zero-width characters, bidirectional overrides, and
-C0/C1 control characters — and applies NFKC normalization. The `SealedEnvelope`
+What these signatures do and do not prove — and the limits of treating tool
+output as inert — is the subject of [`trust.md`](trust.md).
+
+### 8.3 Inert data: sanitization
+
+Tool output is **data, never instructions**. Before delivery the server
+sanitizes every string in the payload (object keys are not altered): it
+removes every code point that renders as nothing — every Unicode
+`Default_Ignorable_Code_Point`, the interlinear annotation controls
+U+FFF9–FFFB, and C0/C1 control characters other than tab, line feed and
+carriage return — and then applies NFKC normalization. The `SealedEnvelope`
 carries an `inspection` report
 ([`sanitization.schema.json`](schemas/sanitization.schema.json)) of exactly
 what was removed, and the receipt's `inspectionHash` commits to it, so the
 sanitization is tamper-evident. The receipt's `outputHash` is taken over the
 sanitized payload — the bytes the consumer actually receives.
 
-What these signatures do and do not prove — and the limits of treating tool
-output as inert — is the subject of [`trust.md`](trust.md).
+The set of removed code points is this fixed table. Implementations MUST use
+the table as written and MUST NOT derive it from their runtime's Unicode
+property data, so that every SDK removes exactly the same code points
+whatever Unicode version it ships. The table equals
+`Default_Ignorable_Code_Point` as of Unicode 17.0, plus U+FFF9–FFFB, plus the
+C0/C1 controls; a later Unicode version that changes that property changes
+this table only through a revision of this section.
+
+| Finding `kind`  | Code points removed (hex, inclusive)                                                                                                                           |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unicode-tags`  | E0000–E007F                                                                                                                                                    |
+| `zero-width`    | 00AD; 034F; 115F–1160; 17B4–17B5; 180B–180F; 200B–200D; 2060–2065; 206A–206F; 3164; FE00–FE0F; FEFF; FFA0; FFF0–FFFB; 1BCA0–1BCA3; 1D173–1D17A; E0080–E0FFF |
+| `bidi-override` | 061C; 200E–200F; 202A–202E; 2066–2069                                                                                                                          |
+| `control-char`  | 00–08; 0B–0C; 0E–1F; 7F–9F                                                                                                                                     |
+
+`zero-width` is the historical name of that kind; it covers every
+default-ignorable code point that is neither a tag character nor a
+bidirectional control: zero-width characters, the soft hyphen, the combining
+grapheme joiner, Hangul fillers, Khmer inherent vowels, Mongolian free
+variation selectors, invisible operators, deprecated format characters,
+variation selectors 1–256, shorthand and musical format controls, and the
+reserved default-ignorable ranges.
+
+Processing, per string:
+
+1. For each kind in the order `unicode-tags`, `zero-width`, `bidi-override`,
+   `control-char`: count the code points of the string that fall in that
+   kind's ranges and remove them. A kind with a count of 0 produces no
+   finding.
+2. Apply NFKC to the result. If the string changes, emit one
+   `nfkc-normalized` finding whose `count` is the number of code points of
+   the pre-NFKC string whose individual NFKC form differs from themselves
+   (at least 1).
+
+Counts are in code points, not bytes or UTF-16 units. Findings are sorted by
+`path`, then `kind`. The process is idempotent: sanitizing its own output
+reports `modified: false`. Removal happens before NFKC on purpose: NFKC maps
+U+3164 and U+FFA0 to U+1160, which is itself an invisible filler.
+
+Known effects on legitimate text, accepted because none of them changes which
+visible characters reach the model: emoji presentation selectors (U+FE0F)
+and joiners (U+200D) are removed, so emoji sequences arrive as their
+components in text presentation; directional marks (U+200E, U+200F, U+061C)
+are removed, which can change how mixed-direction text is displayed;
+ideographic and Mongolian variation selectors are removed, so glyph-variant
+choices are lost; NFKC folds compatibility forms (for example fullwidth
+punctuation and ligatures) to their plain equivalents.
+
+The shared vectors in
+[`canonical/sanitize-vectors.json`](canonical/sanitize-vectors.json) exercise
+the first and last code point of every range.
 
 ## 9. Schemas
 

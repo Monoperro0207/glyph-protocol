@@ -310,27 +310,64 @@ export function sealResult(
   return envelope
 }
 
-// Code-point ranges that carry no legitimate meaning for an LLM consumer but
-// are classic vehicles for hiding instructions inside "inert" tool output.
+// Code-point ranges that render as nothing for an LLM consumer but are classic
+// vehicles for hiding instructions or bytes inside "inert" tool output.
+//
+// The rule (spec/protocol.md §8.3): strip every code point with the Unicode
+// property Default_Ignorable_Code_Point, plus the interlinear annotation
+// controls U+FFF9–FFFB, plus C0/C1 controls (keeping tab/newline/return).
+// The ranges are a fixed, explicit list rather than a lookup in the runtime's
+// Unicode tables, so every SDK strips exactly the same code points regardless
+// of which Unicode version its runtime ships. Kinds are applied in this order
+// and each removed code point is counted once, under the first kind that
+// matches it.
+//
 // Built numerically from code points so this file — a sanitizer — stays free
-// of the very characters it strips. Control chars preserve tab/newline/return.
+// of the very characters it strips.
+//
+// Documented side effects: stripping U+FE0F (and U+200D) turns emoji
+// presentation / ZWJ sequences into their text-presentation components;
+// stripping U+200E/200F/061C can change how mixed-direction text is displayed;
+// stripping U+180B–180F, U+FE00–FE0F and U+E0100–E01EF drops Mongolian and
+// CJK glyph-variant selection. None of these change which visible characters
+// the consumer receives.
 const STRIP_CLASSES: ReadonlyArray<{
   kind: SanitizationFinding['kind']
   ranges: ReadonlyArray<readonly [number, number]>
 }> = [
+  // Tag block: invisible ASCII mirror, the original "ASCII smuggling" carrier.
   { kind: 'unicode-tags', ranges: [[0xe0000, 0xe007f]] },
   {
+    // Every other Default_Ignorable_Code_Point that is not a bidi control,
+    // plus U+FFF9–FFFB (interlinear annotation anchor/separator/terminator).
     kind: 'zero-width',
     ranges: [
-      [0x200b, 0x200d],
-      [0xfeff, 0xfeff],
+      [0x00ad, 0x00ad], // soft hyphen
+      [0x034f, 0x034f], // combining grapheme joiner
+      [0x115f, 0x1160], // Hangul choseong / jungseong fillers
+      [0x17b4, 0x17b5], // Khmer inherent vowels
+      [0x180b, 0x180f], // Mongolian free variation selectors, vowel separator
+      [0x200b, 0x200d], // zero-width space, non-joiner, joiner
+      [0x2060, 0x2065], // word joiner, invisible operators, reserved
+      [0x206a, 0x206f], // deprecated format characters
+      [0x3164, 0x3164], // Hangul filler
+      [0xfe00, 0xfe0f], // variation selectors 1-16
+      [0xfeff, 0xfeff], // zero-width no-break space / BOM
+      [0xffa0, 0xffa0], // halfwidth Hangul filler
+      [0xfff0, 0xfffb], // reserved + interlinear annotation controls
+      [0x1bca0, 0x1bca3], // shorthand format controls
+      [0x1d173, 0x1d17a], // musical symbol format controls
+      [0xe0080, 0xe0fff], // variation selectors 17-256 + reserved
     ],
   },
   {
+    // Bidirectional marks, embeddings, overrides and isolates.
     kind: 'bidi-override',
     ranges: [
-      [0x202a, 0x202e],
-      [0x2066, 0x2069],
+      [0x061c, 0x061c], // Arabic letter mark
+      [0x200e, 0x200f], // left-to-right / right-to-left mark
+      [0x202a, 0x202e], // embeddings and overrides
+      [0x2066, 0x2069], // isolates
     ],
   },
   {
@@ -401,11 +438,14 @@ function sanitizeValue(value: unknown, path: string, findings: SanitizationFindi
 }
 
 /**
- * Strips provably-invisible / dangerous characters (Unicode tags, zero-width,
- * bidi overrides, C0/C1 control chars) and applies NFKC normalization to every
- * string in a JSON value. Returns the cleaned value plus a deterministic
- * report of what was removed. Pure and idempotent: sanitizing an
- * already-clean value reports `modified: false`.
+ * Strips invisible / dangerous characters from every string in a JSON value —
+ * every Unicode Default_Ignorable_Code_Point (tag block, zero-width and other
+ * format characters, variation selectors, Hangul fillers), bidi controls, the
+ * interlinear annotation controls U+FFF9–FFFB, and C0/C1 control chars other
+ * than tab/newline/return — then applies NFKC normalization. The exact
+ * code-point table is normative in spec/protocol.md §8.3. Returns the cleaned
+ * value plus a deterministic report of what was removed. Pure and idempotent:
+ * sanitizing an already-clean value reports `modified: false`.
  */
 export function sanitize(value: unknown): {
   value: unknown

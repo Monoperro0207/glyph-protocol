@@ -23,7 +23,7 @@
             "description": "JSON Pointer (RFC 6901) to the affected string field."
           },
           "kind": {
-            "description": "The category of character removed or normalized.",
+            "description": "The category of character removed or normalized. The code points removed under each kind are fixed by spec/protocol.md §8.3: unicode-tags = the tag block; zero-width = every other default-ignorable code point that is not a bidi control (zero-width and format characters, variation selectors, Hangul fillers, …) plus the interlinear annotation controls; bidi-override = bidirectional marks, embeddings, overrides and isolates; control-char = C0/C1 controls except tab, line feed and carriage return; nfkc-normalized = code points changed by NFKC.",
             "enum": [
               "unicode-tags",
               "zero-width",
