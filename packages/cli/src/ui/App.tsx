@@ -2,6 +2,7 @@ import { Box, Text, useApp, useInput } from 'ink'
 import { type JSX, useEffect, useState } from 'react'
 import { runKeysList } from '../commands/keys.js'
 import { runPinsApprove, runPinsList, runPinsRevoke } from '../commands/pins.js'
+import { safeReport } from '../terminal-safe.js'
 import { ActionFlow } from './ActionFlow.js'
 import { LogoCursor } from './LogoCursor.js'
 
@@ -47,8 +48,8 @@ function ReportView({ title, load }: { title: string; load: () => Promise<string
       </Text>
       <Box marginTop={1} flexDirection="column">
         {state.status === 'loading' && <Text dimColor>loading…</Text>}
-        {state.status === 'error' && <Text color="red">{state.text}</Text>}
-        {state.status === 'ok' && <Text>{state.text}</Text>}
+        {state.status === 'error' && <Text color="red">{safeReport(state.text)}</Text>}
+        {state.status === 'ok' && <Text>{safeReport(state.text)}</Text>}
       </Box>
       <Box marginTop={1}>
         <Text dimColor>esc / q — back to menu</Text>

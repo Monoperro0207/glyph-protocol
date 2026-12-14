@@ -1,5 +1,6 @@
 import { checkPendingDiff, FilePendingAuditQueue, FilePinStore } from '@glyphp/client'
 import type { CardDiff } from '@glyphp/types'
+import { safeText } from '../terminal-safe.js'
 
 export interface AuditResult {
   ok: boolean
@@ -19,13 +20,17 @@ export const DEFAULT_QUEUE_FILE = `${HOME}/.glyph/pending-audits.json`
 /** Default pin store, the same file `glyph pins` / `glyph approve` use. Override with --pins. */
 const DEFAULT_PIN_FILE = `${HOME}/.glyph/pins.json`
 
-/** Renders one CardDiff as indented field-change lines. */
+/**
+ * Renders one CardDiff as indented field-change lines. Field names come from
+ * the card (any `cost.<key>`), so they are escaped before padding.
+ */
 function renderDiff(diff: CardDiff): string[] {
   if (diff.changes.length === 0) return ['    (no classified field changes)']
-  const width = Math.max(...diff.changes.map((c) => c.field.length))
-  return diff.changes.map((c) => {
+  const fields = diff.changes.map((c) => safeText(c.field))
+  const width = Math.max(...fields.map((f) => f.length))
+  return diff.changes.map((c, i) => {
     const tag = c.severity === 'breaking' ? 'BREAKING' : 'review  '
-    return `    ${c.field.padEnd(width)}  ${tag}`
+    return `    ${(fields[i] ?? '').padEnd(width)}  ${tag}`
   })
 }
 
@@ -61,11 +66,13 @@ export async function runAuditList(options?: {
       : breaking
         ? 'BREAKING — needs review'
         : 'review-only'
-    lines.push(`  ${entry.toolName.padEnd(28)} ${verdict}`)
-    lines.push(`    new id:    ${entry.newCard.id}`)
-    lines.push(`    detected:  ${entry.detectedAt}`)
+    // Everything below except the verdict comes from the queue file and the
+    // card, so it is escaped: a control sequence must not redraw the verdict.
+    lines.push(`  ${safeText(entry.toolName).padEnd(28)} ${verdict}`)
+    lines.push(`    new id:    ${safeText(entry.newCard?.id)}`)
+    lines.push(`    detected:  ${safeText(entry.detectedAt)}`)
     if (check.diff.keyChanged) lines.push('    keyChanged: yes')
-    for (const note of check.notes) lines.push(`    ! ${note}`)
+    for (const note of check.notes) lines.push(`    ! ${safeText(note)}`)
     if (check.recomputed) {
       lines.push('    diff (recomputed against the current pin):')
       lines.push(...renderDiff(check.diff))

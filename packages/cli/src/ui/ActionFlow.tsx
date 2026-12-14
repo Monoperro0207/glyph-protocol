@@ -1,6 +1,7 @@
 import { Box, Text, useInput } from 'ink'
 import TextInput from 'ink-text-input'
 import { type JSX, useState } from 'react'
+import { safeReport } from '../terminal-safe.js'
 
 export interface ActionResult {
   ok: boolean
@@ -83,7 +84,7 @@ export function ActionFlow({ title, inputLabel, confirm, run }: ActionFlowProps)
 
       {step === 'done' && result && (
         <Box marginTop={1} flexDirection="column">
-          <Text color={result.ok ? 'green' : 'red'}>{result.report}</Text>
+          <Text color={result.ok ? 'green' : 'red'}>{safeReport(result.report)}</Text>
           <Box marginTop={1}>
             <Text dimColor>esc / q — back to menu</Text>
           </Box>

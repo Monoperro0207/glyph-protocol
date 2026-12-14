@@ -1,5 +1,6 @@
 import { diffCards } from '@glyphp/core'
 import type { CardDiff, GlyphCard } from '@glyphp/types'
+import { safeText } from '../terminal-safe.js'
 import { loadCard } from './verify.js'
 
 export interface DiffResult {
@@ -21,9 +22,9 @@ export async function runDiffCard(oldSource: string, newSource: string): Promise
 /** Renders a CardDiff as a human-readable report. */
 export function formatDiff(approved: GlyphCard, next: GlyphCard, diff: CardDiff): string {
   const lines = [
-    `Comparing ${approved.name || '(unnamed card)'}`,
-    `  old id: ${approved.id}`,
-    `  new id: ${next.id}`,
+    `Comparing ${approved.name ? safeText(approved.name) : '(unnamed card)'}`,
+    `  old id: ${safeText(approved.id)}`,
+    `  new id: ${safeText(next.id)}`,
     '',
   ]
 
@@ -32,11 +33,13 @@ export function formatDiff(approved: GlyphCard, next: GlyphCard, diff: CardDiff)
     return lines.join('\n')
   }
 
-  const width = Math.max(...diff.changes.map((c) => c.field.length))
-  for (const c of diff.changes) {
+  // Field names (any `cost.<key>`) and values come from the cards: escaped.
+  const fields = diff.changes.map((c) => safeText(c.field))
+  const width = Math.max(...fields.map((f) => f.length))
+  diff.changes.forEach((c, i) => {
     const tag = c.severity === 'breaking' ? 'BREAKING' : 'review  '
-    lines.push(`  ${c.field.padEnd(width)}  ${tag}  ${fmt(c.before)} -> ${fmt(c.after)}`)
-  }
+    lines.push(`  ${(fields[i] ?? '').padEnd(width)}  ${tag}  ${fmt(c.before)} -> ${fmt(c.after)}`)
+  })
 
   lines.push(
     '',
@@ -52,6 +55,6 @@ export function formatDiff(approved: GlyphCard, next: GlyphCard, diff: CardDiff)
 /** Compact one-line rendering of a field value for the report. */
 function fmt(value: unknown): string {
   if (value === undefined) return '(absent)'
-  const s = typeof value === 'string' ? value : JSON.stringify(value)
+  const s = safeText(typeof value === 'string' ? value : JSON.stringify(value))
   return s.length > 60 ? `${s.slice(0, 57)}...` : s
 }
