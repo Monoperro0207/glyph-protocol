@@ -85,6 +85,60 @@ test('a parameter named __proto__ is sent only when the caller supplies it', asy
   assert.equal(Object.getPrototypeOf(seen[1]), Object.prototype)
 })
 
+test('a declared __proto__ parameter is validated and reaches the handler', async () => {
+  const [glyph] = glyphsFromOpenApi(doc, options)
+  const bad = glyph.inputSchema.safeParse(JSON.parse('{"__proto__":7}'))
+  assert.equal(bad.success, false)
+  assert.deepEqual(
+    bad.error?.issues.map((issue) => issue.path.join('/')),
+    ['__proto__'],
+  )
+  assert.equal(glyph.inputSchema.safeParse({}).success, true)
+
+  const parsed = glyph.inputSchema.parse(JSON.parse('{"__proto__":"v","q":2}'))
+  assert.equal(JSON.stringify(parsed), '{"q":2,"__proto__":"v"}')
+  const seen: Array<Record<string, string>> = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async (_url: string, init: { headers: Record<string, string> }) => {
+    seen.push(init.headers)
+    return new Response('{"ok":true}', { headers: { 'content-type': 'application/json' } })
+  }) as unknown as typeof fetch
+  try {
+    await glyph.handler(parsed as Record<string, unknown>, {} as never)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+  assert.equal(JSON.stringify(seen[0]), '{"__proto__":"v"}')
+})
+
+test('a required __proto__ parameter and a __proto__ body property are enforced', () => {
+  const bodyDoc = parseDoc(`{
+    "openapi": "3.0.0",
+    "info": { "title": "Body API", "version": "1.0.0" },
+    "paths": { "/b": { "post": {
+      "operationId": "postB",
+      "parameters": [
+        { "name": "__proto__", "in": "query", "required": true, "schema": { "type": "string" } }
+      ],
+      "requestBody": { "required": true, "content": { "application/json": { "schema": {
+        "type": "object",
+        "properties": { "__proto__": { "type": "integer" } },
+        "required": ["__proto__"]
+      } } } },
+      "responses": { "200": { "description": "ok" } }
+    } } }
+  }`)
+  const [glyph] = glyphsFromOpenApi(bodyDoc, options)
+  const paths = (json: string) => {
+    const result = glyph.inputSchema.safeParse(JSON.parse(json))
+    return result.success ? [] : result.error.issues.map((issue) => issue.path.join('/'))
+  }
+  assert.deepEqual(paths('{"body":{"__proto__":1}}'), ['__proto__'])
+  assert.deepEqual(paths('{"__proto__":"v","body":{}}'), ['body/__proto__'])
+  assert.deepEqual(paths('{"__proto__":"v","body":{"__proto__":1.5}}'), ['body/__proto__'])
+  assert.deepEqual(paths('{"__proto__":"v","body":{"__proto__":1}}'), [])
+})
+
 test('a $ref resolves own members only', () => {
   const refDoc = parseDoc(`{
     "openapi": "3.0.0",

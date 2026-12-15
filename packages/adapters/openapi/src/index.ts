@@ -278,20 +278,93 @@ function buildOutputSchema(op: Operation, doc: OpenApiDoc): JsonSchema {
 }
 
 function buildZodInput(op: Operation, doc: OpenApiDoc): z.ZodTypeAny {
-  const shape: Record<string, z.ZodTypeAny> = {}
+  const fields: Array<[string, z.ZodTypeAny, boolean]> = []
   for (const param of op.parameters ?? []) {
     const resolved = param.schema ? (resolveRefs(param.schema, doc) as JsonSchema) : undefined
-    const field = jsonTypeToZod(resolved)
-    shape[param.name] = param.required ? field : field.optional()
+    fields.push([param.name, jsonTypeToZod(resolved), param.required === true])
   }
   const bodySchema = op.requestBody?.content?.['application/json']?.schema
   if (op.requestBody) {
     const body = bodySchema
       ? jsonTypeToZod(resolveRefs(bodySchema, doc) as JsonSchema)
       : z.unknown()
-    shape.body = op.requestBody.required ? body : body.optional()
+    fields.push(['body', body, op.requestBody.required === true])
   }
-  return z.object(shape).passthrough()
+  return objectValidator(fields)
+}
+
+/**
+ * Builds the validator for an object with declared properties.
+ *
+ * `z.object()` cannot express a property named `__proto__`: it ignores that
+ * shape key and drops the member from what it parses, so a schema declaring it
+ * (JSON.parse creates it as an ordinary member) would go unvalidated and the
+ * value would never reach the handler. When one is declared, the object is
+ * parsed as usual and that member is checked separately: validated against
+ * its schema when the input has it as an own member, reported when it is
+ * required and missing, and kept on the result as an own member.
+ */
+function objectValidator(
+  fields: Array<[key: string, field: z.ZodTypeAny, required: boolean]>,
+): z.ZodTypeAny {
+  const shape: Record<string, z.ZodTypeAny> = {}
+  let proto: { field: z.ZodTypeAny; required: boolean } | undefined
+  for (const [key, field, required] of fields) {
+    if (key === '__proto__') proto = { field, required }
+    else shape[key] = required ? field : field.optional()
+  }
+  const base = z.object(shape).passthrough()
+  if (!proto) return base
+  const { field, required } = proto
+
+  return z.unknown().transform((value, ctx) => {
+    let ok = true
+    const parsed = base.safeParse(value)
+    if (!parsed.success) {
+      ok = false
+      for (const issue of parsed.error.issues) {
+        ctx.issues.push({ ...issue, input: value } as z.core.$ZodRawIssue)
+      }
+    }
+    let member: { value: unknown } | undefined
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      if (Object.hasOwn(value, '__proto__')) {
+        const raw = Object.getOwnPropertyDescriptor(value, '__proto__')?.value
+        const result = field.safeParse(raw)
+        if (result.success) {
+          member = { value: result.data }
+        } else {
+          ok = false
+          for (const issue of result.error.issues) {
+            ctx.issues.push({
+              ...issue,
+              input: raw,
+              path: ['__proto__', ...issue.path],
+            } as z.core.$ZodRawIssue)
+          }
+        }
+      } else if (required) {
+        ok = false
+        ctx.issues.push({
+          code: 'custom',
+          message: 'Invalid input: expected a "__proto__" member, received undefined',
+          input: value,
+          path: ['__proto__'],
+        })
+      }
+    }
+    if (!ok || !parsed.success) return z.NEVER
+    const out = parsed.data as Record<string, unknown>
+    if (member) {
+      Object.defineProperty(out, '__proto__', {
+        value: member.value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      })
+    }
+    return out
+  })
 }
 
 function jsonTypeToZod(schema: JsonSchema | undefined): z.ZodTypeAny {
@@ -332,12 +405,13 @@ function jsonTypeToZod(schema: JsonSchema | undefined): z.ZodTypeAny {
         const required = new Set(
           Array.isArray(schema.required) ? (schema.required as string[]) : [],
         )
-        const shape: Record<string, z.ZodTypeAny> = {}
-        for (const [key, prop] of Object.entries(props as Record<string, JsonSchema>)) {
-          const field = jsonTypeToZod(prop)
-          shape[key] = required.has(key) ? field : field.optional()
-        }
-        return z.object(shape).passthrough()
+        return objectValidator(
+          Object.entries(props as Record<string, JsonSchema>).map(([key, prop]) => [
+            key,
+            jsonTypeToZod(prop),
+            required.has(key),
+          ]),
+        )
       }
       return z.record(z.string(), z.unknown())
     }
