@@ -128,8 +128,10 @@ sanitizes every payload (see [`security.md`](security.md)) and the
 `SealedEnvelope` carries a signed `inspection` report of what was removed.
 
 This is a real, deterministic defense against *invisible* injection — Unicode
-tag-block characters, zero-width characters, and bidirectional overrides
-cannot ride along inside a result. It is **not** full prompt-injection
+tag-block characters, zero-width characters, variation selectors,
+bidirectional controls and every other default-ignorable code point
+([`protocol.md` §8.3](protocol.md#83-inert-data-sanitization)) cannot ride
+along inside a result's string values. It is **not** full prompt-injection
 immunity: a payload can still contain visible text that reads as an
 instruction, and a model is free to obey it. Structurally separating the data
 channel from the control channel so that a *host enforces* the distinction

@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { generateKeyPair, signManifest } from '@glyphp/core'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { FilePendingAuditQueue } from '@glyphp/client'
+import { diffCards, generateKeyPair, signManifest } from '@glyphp/core'
 import { defineGlyph, GlyphServer } from '@glyphp/server'
 import type { GlyphCard, UpdateManifest } from '@glyphp/types'
 import { z } from 'zod'
@@ -58,7 +62,8 @@ test('approve writes a pin that list can read back', async () => {
     const pinFile = join(dir, 'pins.json')
     await writeFile(cardFile, JSON.stringify(card))
 
-    const approved = await runPinsApprove(cardFile, { file: pinFile })
+    const queueFile = join(dir, 'pending-audits.json')
+    const approved = await runPinsApprove(cardFile, { file: pinFile, queueFile })
     assert.equal(approved.ok, true, approved.report)
     assert.match(approved.report, /Approved "greet"/)
 
@@ -73,24 +78,94 @@ test('revoke flips the status; approve refuses to reinstate without flag', async
     const card = await fetchCard()
     const cardFile = join(dir, 'card.json')
     const pinFile = join(dir, 'pins.json')
+    const queueFile = join(dir, 'pending-audits.json')
     await writeFile(cardFile, JSON.stringify(card))
-    await runPinsApprove(cardFile, { file: pinFile })
+    await runPinsApprove(cardFile, { file: pinFile, queueFile })
 
     const revoked = await runPinsRevoke('greet', {
       file: pinFile,
       reason: 'rotation',
+      queueFile,
     })
     assert.equal(revoked.ok, true)
     assert.match(revoked.report, /Revoked "greet"/)
     assert.match(revoked.report, /rotation/)
 
-    await assert.rejects(runPinsApprove(cardFile, { file: pinFile }), /revoked/i)
+    await assert.rejects(runPinsApprove(cardFile, { file: pinFile, queueFile }), /revoked/i)
 
     const reinstated = await runPinsApprove(cardFile, {
       file: pinFile,
       reinstate: true,
+      queueFile,
     })
     assert.equal(reinstated.ok, true)
+  })
+})
+
+/** Parks an update for `card.name` and one for another tool in `queueFile`. */
+async function parkTwo(queueFile: string, card: GlyphCard): Promise<void> {
+  const queue = new FilePendingAuditQueue(queueFile)
+  const entry = {
+    newCard: card,
+    diff: diffCards(card, card),
+    detectedAt: '2026-05-22T00:00:00.000Z',
+  }
+  await queue.enqueue({ toolName: card.name, ...entry })
+  await queue.enqueue({ toolName: 'other-tool', ...entry })
+}
+
+/** Tool names still parked in `queueFile`, read fresh from disk. */
+async function parked(queueFile: string): Promise<string[]> {
+  return (await new FilePendingAuditQueue(queueFile).list()).map((e) => e.toolName).sort()
+}
+
+test('approve and revoke drop the parked update for the tool from the queue file', async () => {
+  await withTempDir(async (dir) => {
+    const card = await fetchCard()
+    const cardFile = join(dir, 'card.json')
+    const pinFile = join(dir, 'pins.json')
+    const queueFile = join(dir, 'pending-audits.json')
+    await writeFile(cardFile, JSON.stringify(card))
+
+    await parkTwo(queueFile, card)
+    await runPinsApprove(cardFile, { file: pinFile, queueFile })
+    assert.deepEqual(await parked(queueFile), ['other-tool'])
+
+    await parkTwo(queueFile, card)
+    await runPinsRevoke('greet', { file: pinFile, queueFile })
+    assert.deepEqual(await parked(queueFile), ['other-tool'])
+
+    // Revoking an already revoked tool still clears a newly parked entry.
+    await parkTwo(queueFile, card)
+    await runPinsRevoke('greet', { file: pinFile, queueFile })
+    assert.deepEqual(await parked(queueFile), ['other-tool'])
+  })
+})
+
+const CLI = fileURLToPath(new URL('../src/cli.ts', import.meta.url))
+
+test('glyph approve / revoke clean the default queue file under HOME', async () => {
+  await withTempDir(async (home) => {
+    const run = (args: string[]) =>
+      promisify(execFile)(
+        process.execPath,
+        ['--import', import.meta.resolve('tsx'), CLI, ...args],
+        {
+          env: { ...process.env, HOME: home, USERPROFILE: home },
+        },
+      )
+    const card = await fetchCard()
+    const cardFile = join(home, 'card.json')
+    const queueFile = join(home, '.glyph', 'pending-audits.json')
+    await writeFile(cardFile, JSON.stringify(card))
+
+    await parkTwo(queueFile, card)
+    await run(['approve', cardFile])
+    assert.deepEqual(await parked(queueFile), ['other-tool'])
+
+    await parkTwo(queueFile, card)
+    await run(['revoke', 'greet', '--reason', 'test'])
+    assert.deepEqual(await parked(queueFile), ['other-tool'])
   })
 })
 

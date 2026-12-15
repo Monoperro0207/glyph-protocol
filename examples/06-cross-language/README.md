@@ -37,7 +37,7 @@ any of the others without re-implementing the protocol.
 ## Regenerating the vectors
 
 ```bash
-node scripts/generate-vectors.mjs
+pnpm exec tsx scripts/generate-vectors.mjs
 ```
 
 This rewrites every file under `spec/canonical/`. The TS / Python / Go

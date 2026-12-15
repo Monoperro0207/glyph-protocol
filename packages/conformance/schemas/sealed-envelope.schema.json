@@ -24,7 +24,7 @@
     },
     "inspection": {
       "type": "object",
-      "description": "What sanitize() removed from the payload before delivery — see sanitization.schema.json.",
+      "description": "What sanitize() removed from the payload before delivery — see sanitization.schema.json and spec/protocol.md §8.3.",
       "additionalProperties": false,
       "required": ["modified", "findings"],
       "properties": {

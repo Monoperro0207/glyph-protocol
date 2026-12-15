@@ -6,6 +6,7 @@ import {
   verifyKeyRegistry,
 } from '@glyphp/core'
 import type { KeyEntry } from '@glyphp/types'
+import { safeText } from '../terminal-safe.js'
 
 interface KeysCommandOptions {
   file: string
@@ -105,7 +106,7 @@ export async function runKeysRevoke(
   const current = await file.registry()
   const target = current.keys.find((k) => k.fingerprint === fingerprint)
   if (!target) {
-    return { ok: false, report: `no key with fingerprint ${fingerprint}` }
+    return { ok: false, report: `no key with fingerprint ${safeText(fingerprint)}` }
   }
   if (fingerprint === current.active) {
     return {
@@ -126,10 +127,10 @@ export async function runKeysRevoke(
   return {
     ok: true,
     report: [
-      `glyph keys revoke — ${fingerprint} revoked`,
-      options.reason ? `  reason: ${options.reason}` : '',
+      `glyph keys revoke — ${safeText(fingerprint)} revoked`,
+      options.reason ? `  reason: ${safeText(options.reason)}` : '',
       ``,
-      `Re-published registry signed by ${current.active}.`,
+      `Re-published registry signed by ${safeText(current.active)}.`,
     ]
       .filter(Boolean)
       .join('\n'),
@@ -146,10 +147,10 @@ export async function runKeysList(options: { file: string }): Promise<{
   const lines: string[] = [
     `glyph keys list — ${options.file}`,
     ``,
-    `  serverId:    ${registry.serverId}`,
-    `  active:      ${registry.active}`,
-    `  issuedAt:    ${registry.issuedAt}`,
-    `  ttlSeconds:  ${registry.ttlSeconds}`,
+    `  serverId:    ${safeText(registry.serverId)}`,
+    `  active:      ${safeText(registry.active)}`,
+    `  issuedAt:    ${safeText(registry.issuedAt)}`,
+    `  ttlSeconds:  ${safeText(registry.ttlSeconds)}`,
     `  verified:    ${verifyKeyRegistry(registry) ? 'yes' : 'NO — chain or signature broken'}`,
     ``,
     `keys (${registry.keys.length}):`,
@@ -157,11 +158,11 @@ export async function runKeysList(options: { file: string }): Promise<{
   for (const entry of registry.keys) {
     const tag = entry.revokedAt ? 'REVOKED' : entry.validUntil ? 'retired' : 'active'
     lines.push(
-      `  [${tag}] ${entry.fingerprint}  validFrom=${entry.validFrom}` +
-        (entry.validUntil ? `  validUntil=${entry.validUntil}` : '') +
-        (entry.revokedAt ? `  revokedAt=${entry.revokedAt}` : '') +
-        (entry.revocationReason ? `  reason=${entry.revocationReason}` : '') +
-        (entry.signedBy ? `  signedBy=${entry.signedBy}` : '  (genesis)'),
+      `  [${tag}] ${safeText(entry.fingerprint)}  validFrom=${safeText(entry.validFrom)}` +
+        (entry.validUntil ? `  validUntil=${safeText(entry.validUntil)}` : '') +
+        (entry.revokedAt ? `  revokedAt=${safeText(entry.revokedAt)}` : '') +
+        (entry.revocationReason ? `  reason=${safeText(entry.revocationReason)}` : '') +
+        (entry.signedBy ? `  signedBy=${safeText(entry.signedBy)}` : '  (genesis)'),
     )
   }
   return { ok: true, report: lines.join('\n') }

@@ -10,6 +10,7 @@ import { runKeysInit, runKeysList, runKeysRevoke, runKeysRotate } from './comman
 import { runManifestVerify } from './commands/manifest.js'
 import { runPinsApprove, runPinsList, runPinsRevoke } from './commands/pins.js'
 import { runVerify } from './commands/verify.js'
+import { safeReport, safeText } from './terminal-safe.js'
 
 const HELP = `glyph — Glyph Protocol CLI
 
@@ -18,12 +19,18 @@ usage:
   glyph verify <file|url>        verify a glyph card's signature and content hash
   glyph diff-card <old> <new>    classify how two glyph cards differ
   glyph pins list                list every pinned tool and its status
-  glyph approve <card>           approve a card after review (writes a pin)
-                                 flags: --reinstate, --file <pin-store-path>
-  glyph revoke <tool>            revoke a previously approved tool
-                                 flags: --reason <text>, --file <pin-store-path>
+  glyph approve <card>           approve a card after review (writes a pin and
+                                 drops the tool's parked update from the queue)
+                                 flags: --reinstate, --file <pin-store-path>,
+                                        --queue <pending-audit-store-path>
+  glyph revoke <tool>            revoke a previously approved tool (and drop its
+                                 parked update from the queue)
+                                 flags: --reason <text>, --file <pin-store-path>,
+                                        --queue <pending-audit-store-path>
   glyph audit list               list tool updates parked awaiting audit
-                                 flags: --file <pending-audit-store-path>
+                                 flags: --queue <pending-audit-store-path>
+                                        (--file is accepted as an alias),
+                                        --pins <pin-store-path>
   glyph manifest verify <src>    verify an update manifest's signature
   glyph init [dir]               scaffold a new Glyph project
                                  flags: --profile <production-server|agent-ts|mcp-bridge|
@@ -45,8 +52,10 @@ usage:
   glyph keys list                show the registry contents
   glyph --help
 
-Pins are stored at ~/.glyph/pins.json by default. Use --file to keep a
-project-local store.
+Pins are stored at ~/.glyph/pins.json and parked updates at
+~/.glyph/pending-audits.json by default. Use --file / --pins and --queue to
+point at a project-local store. Both files are safe to share with a running
+agent: every write takes a lock file next to the store (<file>.lock).
 
 Key registry is stored at ./keys.json by default. See RFC-0001 for details.`
 
@@ -82,13 +91,13 @@ try {
   switch (command) {
     case 'inspect': {
       if (!args[0]) fail('inspect requires a server URL')
-      console.log(await runInspect(args[0], args[1]))
+      print(await runInspect(args[0], args[1]))
       break
     }
     case 'verify': {
       if (!args[0]) fail('verify requires a file path or URL')
       const { ok, report } = await runVerify(args[0])
-      console.log(report)
+      print(report)
       process.exit(ok ? 0 : 1)
       break
     }
@@ -97,7 +106,7 @@ try {
         fail('diff-card requires two card sources (file or URL)')
       }
       const { ok, report } = await runDiffCard(args[0], args[1])
-      console.log(report)
+      print(report)
       process.exit(ok ? 0 : 1)
       break
     }
@@ -108,40 +117,46 @@ try {
       const { ok, report } = await runPinsList({
         file: flags.file as string | undefined,
       })
-      console.log(report)
+      print(report)
       process.exit(ok ? 0 : 1)
       break
     }
     case 'approve': {
-      const { rest, flags } = parseFlags(args, ['file'])
+      const { rest, flags } = parseFlags(args, ['file', 'queue'])
       if (!rest[0]) fail('approve requires a card source (file or URL)')
       const { ok, report } = await runPinsApprove(rest[0]!, {
         file: flags.file as string | undefined,
+        queueFile: flags.queue as string | undefined,
         reinstate: Boolean(flags.reinstate),
       })
-      console.log(report)
+      print(report)
       process.exit(ok ? 0 : 1)
       break
     }
     case 'revoke': {
-      const { rest, flags } = parseFlags(args, ['file', 'reason'])
+      const { rest, flags } = parseFlags(args, ['file', 'reason', 'queue'])
       if (!rest[0]) fail('revoke requires a tool name')
       const { ok, report } = await runPinsRevoke(rest[0]!, {
         file: flags.file as string | undefined,
+        queueFile: flags.queue as string | undefined,
         reason: flags.reason as string | undefined,
       })
-      console.log(report)
+      print(report)
       process.exit(ok ? 0 : 1)
       break
     }
     case 'audit': {
-      const { rest, flags } = parseFlags(args, ['file'])
+      const { rest, flags } = parseFlags(args, ['file', 'pins', 'queue'])
       const sub = rest[0]
       if (sub !== 'list') fail('audit list is the only subcommand for now')
+      if (flags.queue && flags.file && flags.queue !== flags.file) {
+        fail('audit list: --queue and --file both name the queue file; pass only one')
+      }
       const { ok, report } = await runAuditList({
-        file: flags.file as string | undefined,
+        file: (flags.queue ?? flags.file) as string | undefined,
+        pinsFile: flags.pins as string | undefined,
       })
-      console.log(report)
+      print(report)
       process.exit(ok ? 0 : 1)
       break
     }
@@ -150,7 +165,7 @@ try {
       if (sub !== 'verify') fail('manifest verify is the only subcommand')
       if (!args[1]) fail('manifest verify requires a file path or URL')
       const { ok, report } = await runManifestVerify(args[1])
-      console.log(report)
+      print(report)
       process.exit(ok ? 0 : 1)
       break
     }
@@ -244,7 +259,7 @@ try {
           file,
           serverId: flags['server-id'] as string | undefined,
         })
-        console.log(report)
+        print(report)
         process.exit(ok ? 0 : 1)
       }
       if (sub === 'rotate') {
@@ -256,7 +271,7 @@ try {
           file,
           previousPrivateKey,
         })
-        console.log(report)
+        print(report)
         process.exit(ok ? 0 : 1)
       }
       if (sub === 'revoke') {
@@ -271,12 +286,12 @@ try {
           activePrivateKey,
           reason: flags.reason as string | undefined,
         })
-        console.log(report)
+        print(report)
         process.exit(ok ? 0 : 1)
       }
       if (sub === 'list') {
         const { ok, report } = await runKeysList({ file })
-        console.log(report)
+        print(report)
         process.exit(ok ? 0 : 1)
       }
       fail('keys <init|rotate|revoke|list>')
@@ -291,12 +306,22 @@ try {
       fail(`unknown command: ${command}`)
   }
 } catch (err) {
-  console.error(`glyph: ${err instanceof Error ? err.message : String(err)}`)
+  // Error messages can quote card names, server responses or store contents.
+  console.error(`glyph: ${safeText(err instanceof Error ? err.message : String(err))}`)
   process.exit(1)
 }
 
+/**
+ * Prints a command report. Untrusted fields are already escaped by each
+ * command; this escapes any terminal control left in the report as a whole,
+ * keeping the report's own line breaks.
+ */
+function print(report: string): void {
+  console.log(safeReport(report))
+}
+
 function fail(message: string): never {
-  console.error(`glyph: ${message}\n`)
+  console.error(`glyph: ${safeText(message)}\n`)
   console.error(HELP)
   process.exit(2)
 }

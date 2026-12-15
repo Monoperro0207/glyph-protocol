@@ -12,6 +12,7 @@ export {
   CANONICAL_FIELDS,
   canonicalHash,
   canonicalize,
+  canonicalJson,
   computeGlyphId,
   fromHex,
   toHex,

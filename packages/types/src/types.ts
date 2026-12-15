@@ -185,7 +185,16 @@ export interface GlyphError {
 /**
  * One category of neutralization applied by sanitize() to one string field.
  * `path` is a JSON-Pointer to the field; `count` is the number of affected
- * code points.
+ * code points. The code points behind each `kind` are fixed by
+ * spec/protocol.md §8.3:
+ * - `unicode-tags`: the tag block U+E0000–E007F.
+ * - `zero-width`: every other Default_Ignorable_Code_Point that is not a
+ *   bidi control — zero-width and format characters, soft hyphen, variation
+ *   selectors, Hangul fillers, … — plus the interlinear annotation controls
+ *   U+FFF9–FFFB.
+ * - `bidi-override`: bidi marks, embeddings, overrides and isolates.
+ * - `control-char`: C0/C1 controls except tab, line feed, carriage return.
+ * - `nfkc-normalized`: code points changed by NFKC normalization.
  */
 export interface SanitizationFinding {
   path: string
@@ -207,7 +216,7 @@ export interface Sanitization {
  * One field that differs between an approved card and a newly seen one, with
  * a triage severity. `field` is a name or dotted path (e.g. "cost.riskTier").
  * `breaking` — a contract/security-relevant change that must not be trusted
- * without human re-approval. `review` — descriptive, worth a look, not a gate.
+ * without human re-approval. `review` — descriptive: the contract did not move, but text the model reads did; the reference client gates it unless the consumer opts in (`autoApproveReviewChanges`).
  */
 export interface CardFieldChange {
   field: string

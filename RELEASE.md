@@ -14,7 +14,7 @@ pnpm audit --prod
 ```
 
 All steps must pass. Fix any drift in `spec/canonical/*-vectors.json` by
-re-running `node scripts/generate-vectors.mjs` and updating the corresponding
+re-running `pnpm exec tsx scripts/generate-vectors.mjs` and updating the corresponding
 SDK if necessary.
 
 ## 1. Version packages

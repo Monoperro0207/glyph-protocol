@@ -70,7 +70,7 @@ step to the source lines that implement it. Download it and open it in a browser
 
 Python and Go cover protocol verification/client use. TypeScript-only SDK features
 currently include Provider Trust Resolver policy gates, attestation verifier
-plugins, `GlyphServer`, and experimental FROST signing.
+plugins, and `GlyphServer`.
 
 All SDKs are tested against the **canonical test vectors** under
 [`spec/canonical/`](spec/canonical/), so a card canonicalised, hashed,
@@ -282,9 +282,11 @@ hostile output can smuggle instructions. As of protocol `1.0`, Glyph treats
 tool output as **inert data — never instructions** in two layers.
 
 **Server-side sanitization.** Before delivery, the server strips provably
-invisible or dangerous characters from every string in a result — the Unicode
-tag block, zero-width characters, bidirectional overrides, C0/C1 controls —
-and applies NFKC normalization. The `SealedEnvelope` carries an `inspection`
+invisible or dangerous characters from every string in a result — every
+Unicode default-ignorable code point (the tag block, zero-width characters,
+variation selectors, bidirectional controls and the rest), C0/C1 controls —
+and applies NFKC normalization; the exact table is in
+[`spec/protocol.md` §8.3](spec/protocol.md#83-inert-data-sanitization). The `SealedEnvelope` carries an `inspection`
 report of exactly what was removed, and the signed `CallReceipt` commits to it
 via `inspectionHash`, so the cleaning is tamper-evident. `@glyphp/core`
 exports the same step as a pure `sanitize()`.
@@ -352,7 +354,7 @@ await client.call('refund-payment', input) // refused unless 'unchanged'
 ```
 
 `MemoryPinStore` is fine for tests; for any deployed agent use
-`FilePinStore` (atomic writes, JSON on disk) or implement the two-method
+`FilePinStore` (JSON on disk, locked atomic writes, safe to share with the `glyph` CLI) or implement the two-method
 `PinStore` interface against your own database.
 
 **Revocation.** `client.revokeTool(name, reason?)` blocks a tool for good; a
@@ -362,7 +364,9 @@ accident.
 
 **Diffing.** `diffCards()` (from `@glyphp/core`) classifies how two cards
 differ — `breaking` (cost/risk, schemas, provider, key) vs `review` (intent,
-tags, examples). The CLI wraps it: `glyph diff-card <old> <new>` exits
+tags, examples). By default `call()` refuses a descriptive-only change too;
+`autoApproveReviewChanges: true` is the opt-in to re-pin those without a human.
+The CLI wraps it: `glyph diff-card <old> <new>` exits
 non-zero on a breaking change, so CI can gate un-reviewed updates.
 
 **Operating from the CLI.** Day-2 ops happen with `glyph`:
@@ -495,7 +499,9 @@ The wire protocol is documented in [`spec/`](spec):
   [RFC-0004 — Import Clients](spec/rfcs/RFC-0004-import-clients.md),
   [RFC-0005 — Receipt Call IDs](spec/rfcs/RFC-0005-receipt-callid.md),
   [RFC-0006 — FROST Multisig](spec/rfcs/RFC-0006-frost-multisig.md),
-  [RFC-0007 — Keyless Signing](spec/rfcs/RFC-0007-keyless-signing.md).
+  [RFC-0007 — Keyless Signing](spec/rfcs/RFC-0007-keyless-signing.md),
+  [RFC-0008 — Execution Attestation](spec/rfcs/RFC-0008-execution-attestation.md),
+  [RFC-0009 — Publisher Identity](spec/rfcs/RFC-0009-publisher-identity.md) (draft).
 
 ## Project documentation
 

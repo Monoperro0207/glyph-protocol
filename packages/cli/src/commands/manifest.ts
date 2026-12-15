@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { verifyManifest } from '@glyphp/core'
 import type { UpdateManifest } from '@glyphp/types'
+import { safeText } from '../terminal-safe.js'
 
 export interface ManifestResult {
   ok: boolean
@@ -24,14 +25,14 @@ export async function runManifestVerify(source: string): Promise<ManifestResult>
   const manifest = await loadManifest(source)
   const sigOk = verifyManifest(manifest)
   const lines = [
-    `Verifying update manifest — ${source}`,
-    `  tool:       ${manifest.toolName}`,
-    `  ${manifest.previousCardId} -> ${manifest.newCardId}`,
-    `  reason:     ${manifest.reason}`,
-    `  breaking:   ${manifest.breaking}`,
-    `  security:   ${manifest.securityImpact}`,
-    `  issued at:  ${manifest.issuedAt}`,
-    `  signed by:  ${manifest.serverPublicKey}`,
+    `Verifying update manifest — ${safeText(source)}`,
+    `  tool:       ${safeText(manifest.toolName)}`,
+    `  ${safeText(manifest.previousCardId)} -> ${safeText(manifest.newCardId)}`,
+    `  reason:     ${safeText(manifest.reason)}`,
+    `  breaking:   ${safeText(manifest.breaking)}`,
+    `  security:   ${safeText(manifest.securityImpact)}`,
+    `  issued at:  ${safeText(manifest.issuedAt)}`,
+    `  signed by:  ${safeText(manifest.serverPublicKey)}`,
     `  signature:  ${sigOk ? 'OK' : 'FAIL (does not verify against embedded key)'}`,
     sigOk ? 'PASS' : 'FAIL',
     sigOk
@@ -45,7 +46,7 @@ async function loadManifest(source: string): Promise<UpdateManifest> {
   let raw: string
   if (/^https?:\/\//.test(source)) {
     const res = await fetch(source)
-    if (!res.ok) throw new Error(`could not fetch ${source}: HTTP ${res.status}`)
+    if (!res.ok) throw new Error(`could not fetch ${safeText(source)}: HTTP ${res.status}`)
     raw = await res.text()
   } else {
     raw = await readFile(source, 'utf8')
@@ -53,6 +54,6 @@ async function loadManifest(source: string): Promise<UpdateManifest> {
   try {
     return JSON.parse(raw) as UpdateManifest
   } catch {
-    throw new Error(`${source} is not valid JSON`)
+    throw new Error(`${safeText(source)} is not valid JSON`)
   }
 }

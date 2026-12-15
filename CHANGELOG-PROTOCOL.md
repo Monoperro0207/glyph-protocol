@@ -5,6 +5,137 @@ CHANGELOGs in each `packages/*/CHANGELOG.md`. The wire version is the
 `PROTOCOL_VERSION` constant in `@glyphp/types` — clients and servers must
 agree on it at the handshake.
 
+## 1.0 — 2026-12-14 update: every member is hashed; integer-like keys sort as strings; NFKC without the stream-safe limit
+
+Wire protocol stays `1.0`. The canonical form in [`spec/protocol.md` §8.1](spec/protocol.md#81-canonical-form-jcs-rfc-8785) is unchanged (JCS); these fixes bring the TypeScript and Go SDKs into line with it.
+
+- **Members named `__proto__` are hashed.** The TypeScript SDKs (`@glyphp/core`, `@glyphp/verify-browser`) copied objects with `obj[key] = value`, which for a JSON member named `__proto__` sets the prototype and drops the member. A party able to modify a response could add such a member to a signed card or a receipt payload without failing TypeScript verification; Go and Python rejected it. The member is now hashed, diffed and sanitized like any other, and `sanitize()` output no longer inherits from it.
+- **Integer-like keys sort as strings.** TypeScript hashes now order `"10"` before `"2"`, as JCS and the Go and Python SDKs do. Ids, signatures and receipt hashes produced by TypeScript change for values holding two or more integer-like keys, or one next to a key that sorts before digits; those values previously failed verification in the other SDKs. `@glyphp/core` and `@glyphp/verify-browser` export `canonicalJson()`.
+- **NFKC has no 30-mark limit** ([§8.3](spec/protocol.md#83-inert-data-sanitization)). The Go SDK's normalizer inserted U+034F after 30 consecutive combining marks, which changed the output, made `sanitize()` non-idempotent and made `outputHash` differ from the TypeScript and Python SDKs. Go now produces full NFKC.
+- **Vectors.** `spec/canonical/` adds `__proto__`, `Object.prototype`-name, integer-like key and long-combining-run cases; existing cases are unchanged.
+
+## 1.0 — 2026-12-14 update: client gates require a verifying signature and a matching content id
+
+Wire protocol stays `1.0`. Card ids, signatures and message shapes are
+unchanged; this tightens consumer-side behavior
+([`spec/update-governance.md` §6](spec/update-governance.md#6-the-approval-flow)).
+
+- **No automatic pin without a signature.** `autoApproveReviewChanges`,
+  trust-on-first-use and autonomous promotion pin a card only when its
+  signature verifies. An unsigned change is refused or parked like any other.
+- **A fetched card must hash to its id.** Before the `call()` gates judge a
+  fetched card, its content id is recomputed, signed or not; a card that claims
+  the pinned id over other content is rejected and is never `unchanged`.
+- **Policy gates judge the pin.** With a pin store, the attestation and
+  provider-trust gates judge the pinned card, not a fetched or parked one.
+- **Unknown risk tiers are the highest risk.** A `cost.riskTier` other than
+  `safe`, `caution` or `danger` counts as above `danger`: moving to it is an
+  escalation, and `requireAttestation: 'danger'` applies to it.
+- **Promotion re-checks the whole pin record** (including `approvedAt` and
+  `revokedAt`), so a revoke-then-reinstate during an audit pass blocks the
+  promotion.
+
+## 1.0 — 2026-12-14 update: reference file stores are safe to share between processes
+
+Wire protocol stays `1.0`. No card, signature, handshake or `CardDiff` change. The reference `FilePinStore` and `FilePendingAuditQueue` now re-read their file on every read and write only through a locked, atomic read-modify-write of the current file, so a revocation or approval recorded by another process (such as the `glyph` CLI) is seen by a running consumer and is never overwritten from a stale copy. A store file that cannot be parsed fails closed instead of being treated as empty. Consumers with their own `PinStore` should give the same guarantees: a pin store shared between processes must not answer reads from a cache that another writer can invalidate, and must not write back state it read before another writer's change.
+
+## 1.0 — 2026-12-14 update: `diffCards()` reports every hashed field and fails closed
+
+Wire protocol stays `1.0`. Card ids, signatures and the `CardDiff` shape are
+unchanged; this changes what a consumer-side diff reports
+([`spec/update-governance.md` §5](spec/update-governance.md#5-detecting-and-triaging-a-change)).
+
+- **Every hashed field is compared.** `diffCards()` now derives its field list
+  from the fields the id hashes (newly exported as `CANONICAL_FIELDS`), plus
+  `publicKey`. When two cards' ids differ, the diff is non-empty and the
+  recorded changes explain the whole difference.
+- **`cost.<key>` for any key.** `cost` is compared over the union of both
+  cards' keys. A key outside the five known subfields (for example
+  `cost.note`) used to change the id while the diff recorded nothing; it is
+  now reported as `cost.<key>`. If either `cost` is not an object, or holds a
+  key that cannot be a dotted path (contains `.`, or names an
+  `Object.prototype` member such as `constructor`), the change is reported as
+  `cost`.
+- **Unclassified changes are `breaking`.** A changed field with no severity
+  entry (an unknown `cost` key, `cost` as a whole, a future canonical field)
+  is `breaking`. Before, the fallback was `review`, which the reference client
+  can be configured to accept without a human.
+- **Consumers.** An update that adds, removes or changes an unknown `cost`
+  key now has `requiresApproval: true`. Existing `field` strings and their
+  order are unchanged.
+
+## 1.0 — 2026-12-14 update: sanitizer covers all default-ignorable code points and unpaired surrogates
+
+Wire protocol stays `1.0`. This is an additive, server-side behavior change:
+no new finding kinds, no schema change, no new error codes.
+
+- **What changed.** `sanitize()` now removes every Unicode
+  `Default_Ignorable_Code_Point` plus the interlinear annotation controls
+  U+FFF9–FFFB, from a fixed code-point table that is now normative in
+  [`spec/protocol.md` §8.3](spec/protocol.md#83-inert-data-sanitization).
+  Previously it removed only the tag block, U+200B–200D, U+FEFF, the bidi
+  embeddings/overrides/isolates and C0/C1 controls, so variation selectors
+  (U+FE00–FE0F, U+E0100–E01EF — the usual carrier for bytes hidden after an
+  emoji), U+2060–2064, the soft hyphen, U+200E/200F, U+061C, U+180E,
+  U+FFF9–FFFB, U+206A–206F and the Hangul fillers passed through. U+3164 and
+  U+FFA0 used to be folded by NFKC into U+1160, which is still an invisible
+  filler; they are now removed before NFKC.
+- **Kinds.** New removals are reported under the existing kinds:
+  `bidi-override` for U+061C and U+200E–200F, `zero-width` for the rest.
+- **Accepted side effect.** Removing U+FE0F (U+200D was already removed)
+  turns emoji presentation and ZWJ sequences into their components in text
+  presentation. Directional marks and glyph-variant selectors are lost; no
+  visible character changes.
+- **Receipts.** Old receipts still verify: `inspectionHash` commits to the
+  report the server actually sent, and `outputHash` to the payload it actually
+  sent, whichever version of the table produced them.
+- **Consumers.** A consumer that re-runs `sanitize()` on a payload received
+  from an older server may now see further removals (and a non-empty report)
+  where the older server reported none. That reflects the wider table, not
+  tampering; compare against the envelope's own `inspection` to check the
+  receipt.
+- **Cross-SDK note.** Before this change the Go and Python SDKs already
+  removed U+2060 WORD JOINER (as `zero-width`) while the TypeScript reference
+  did not, so the SDKs disagreed on payloads containing U+2060 (no shared
+  vector covered it). All SDKs now
+  implement the same table, checked by new cases in
+  `spec/canonical/sanitize-vectors.json` (existing case names and order are
+  unchanged; new cases are appended).
+- **`nfkc-normalized` count (Go, Python).** The Go and Python SDKs used to
+  report `nfkc-normalized` with `count: 1` whatever changed; they now count
+  the code points whose individual NFKC form differs (at least 1), as the
+  TypeScript reference and §8.3 always did. A report from these SDKs for a
+  string with more than one such code point now carries a larger `count`,
+  and therefore a different `inspectionHash`.
+- **Unpaired surrogates (security fix).** An ECMAScript string or Python
+  `str` can hold unpaired surrogates, and the strip passes compared whole
+  code points, so removing a character between a high and a low half (for
+  example `\udb40`, U+200B, `\udc49`) joined them into a tag character or a
+  variation selector after the pass that should have removed it. The server
+  then delivered and signed that character, the report did not mention it, and
+  a second `sanitize()` found it. §8.3 now has a step 0: every unpaired
+  surrogate becomes U+FFFD before any removal, in strings and in object member
+  names (if two names become equal, the later member wins). The replacement
+  is not reported as a finding, because Go's JSON decoder already performs it
+  before `Sanitize` runs and cannot count it; for the same JSON text all three
+  SDKs now produce the same output and report. Previously TypeScript
+  delivered the joined character, Python kept the halves (which `json.dumps`
+  writes as an escaped pair that parsers read as the joined character), and Go
+  produced U+FFFD.
+- **Finding order.** Findings are sorted by `path` in code point order, then
+  `kind`. The TypeScript reference compared paths by UTF-16 code units, so a
+  report with paths containing both a character above U+FFFF and one in
+  U+E000–FFFF (for example U+1F600 and U+FF76) was ordered differently from the
+  Go and Python SDKs, and hashed differently. Only TypeScript output changes.
+- **Guarantees corrected.** §8.3 no longer claims reports are identical across
+  SDKs unconditionally: the strip table, step 0 and the removal findings are
+  identical whatever the Unicode version, while NFKC follows each runtime's
+  Unicode version (for example Node.js 22 folds U+A7F1 and U+1CCD6–1CCF9;
+  Python 3.13 and Go's `x/text` do not), so the output and the
+  `nfkc-normalized` finding can differ for such code points. Receipts are
+  unaffected: they commit to what the server sent. The idempotence claim now
+  states its conditions (same implementation).
+
 ## 1.0 — 2026-05-24 (updated 2026-05-25)
 
 First stable wire-protocol line. Released with the v1.0 stable SDK line

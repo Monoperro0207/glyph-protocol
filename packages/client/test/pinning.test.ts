@@ -431,36 +431,79 @@ test('secureMode: provider change still requires approval (breaking field)', asy
   )
 })
 
-test('call() auto-approves non-breaking changes and blocks breaking ones', async () => {
-  // Approve a card, then evolve it with a non-breaking change (intent rewording).
-  // The client should auto-update the pin and execute without throwing.
+// Outside secureMode, `autoApproveReviewChanges` governs exactly as inside it:
+// a review-only change is gated by default, and re-pinned only on opt-in.
+
+test('pins without secureMode: a review-only change is blocked by default', async () => {
   const keyPair = generateKeyPair()
   const pins = new MemoryPinStore()
   const original = makeCard({ keyPair, intent: 'Refund a payment', riskTier: 'safe' })
-  const client = new GlyphClient({
-    baseUrl: 'http://glyph',
-    fetch: serve(original),
-    pins,
-  })
+  const client = new GlyphClient({ baseUrl: 'http://glyph', fetch: serve(original), pins })
   await client.approveCard(original)
 
-  // Non-breaking change: intent rewording only → should auto-approve.
+  // Same key, intent rewritten only: diffCards marks it review, not breaking.
+  const intentReworded = makeCard({ keyPair, intent: 'Process a payment refund', riskTier: 'safe' })
+  const next = new GlyphClient({ baseUrl: 'http://glyph', fetch: serve(intentReworded), pins })
+  await assert.rejects(
+    () => next.call(intentReworded.name, {}),
+    (e: unknown) =>
+      e instanceof GlyphNotApprovedError &&
+      e.status === 'changed' &&
+      e.diff?.requiresApproval === false &&
+      e.diff.changes.every((c) => c.severity === 'review'),
+  )
+  // The pin was not silently moved to the new card.
+  assert.equal((await pins.get(original.name))?.card.id, original.id)
+})
+
+test('pins without secureMode + resilientUpdates: a review-only change is parked, not re-pinned', async () => {
+  const keyPair = generateKeyPair()
+  const pins = new MemoryPinStore()
+  const original = makeCard({ keyPair, intent: 'Refund a payment', riskTier: 'safe' })
+  const client = new GlyphClient({ baseUrl: 'http://glyph', fetch: serve(original), pins })
+  await client.approveCard(original)
+
+  const intentReworded = makeCard({ keyPair, intent: 'Process a payment refund', riskTier: 'safe' })
+  const next = new GlyphClient({
+    baseUrl: 'http://glyph',
+    fetch: serve(intentReworded),
+    pins,
+    resilientUpdates: true,
+  })
+  const result = await next.call(intentReworded.name, {})
+  assert.ok(result.payload !== undefined, 'the workflow keeps running on the stable pin')
+  const parked = await next.pendingAudits()
+  assert.equal(parked.length, 1)
+  assert.equal(parked[0].newCard.id, intentReworded.id)
+  assert.equal((await pins.get(original.name))?.card.id, original.id)
+})
+
+test('pins without secureMode + autoApproveReviewChanges: review-only re-pins, breaking still blocks', async () => {
+  const keyPair = generateKeyPair()
+  const pins = new MemoryPinStore()
+  const original = makeCard({ keyPair, intent: 'Refund a payment', riskTier: 'safe' })
+  const client = new GlyphClient({ baseUrl: 'http://glyph', fetch: serve(original), pins })
+  await client.approveCard(original)
+
+  // Opted in: intent rewording only → the pin is updated and the call runs.
   const intentReworded = makeCard({ keyPair, intent: 'Process a payment refund', riskTier: 'safe' })
   const autoClient = new GlyphClient({
     baseUrl: 'http://glyph',
     fetch: serve(intentReworded),
     pins,
+    autoApproveReviewChanges: true,
   })
-  // call() should succeed — non-breaking change, pin auto-updated.
   const result = await autoClient.call(intentReworded.name, {})
-  assert.ok(result.payload !== undefined, 'non-breaking change should auto-approve')
+  assert.ok(result.payload !== undefined, 'opted-in review-only change should auto-approve')
+  assert.equal((await pins.get(original.name))?.card.id, intentReworded.id)
 
-  // Breaking change: risk escalation safe → danger → must still block.
+  // Breaking change: risk escalation safe → danger → blocks even when opted in.
   const escalated = makeCard({ keyPair, riskTier: 'danger' })
   const blockClient = new GlyphClient({
     baseUrl: 'http://glyph',
     fetch: serve(escalated),
     pins,
+    autoApproveReviewChanges: true,
   })
   await assert.rejects(() => blockClient.call(escalated.name, {}), GlyphNotApprovedError)
 })

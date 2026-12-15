@@ -59,13 +59,30 @@ to the handler via its context (`{ signal }`).
 ## Inert tool output
 
 Tool output is treated as data, never instructions. The server sanitizes every
-call result before delivery — stripping invisible Unicode (the tag block,
-zero-width characters, bidirectional overrides) and C0/C1 control characters,
-then applying NFKC normalization — and reports what it removed in the
-envelope's `inspection` field. This deterministically defuses
-invisible-character injection vectors. It does **not** stop a model from
+call result before delivery — stripping every Unicode default-ignorable code
+point (the tag block, zero-width and other format characters, variation
+selectors, Hangul fillers, bidirectional controls), the interlinear annotation
+controls and C0/C1 control characters, then applying NFKC normalization — and
+reports what it removed in the envelope's `inspection` field. The exact
+code-point table is normative in [`protocol.md` §8.3](protocol.md#83-inert-data-sanitization).
+Unpaired surrogates are replaced with U+FFFD before anything is removed, so
+removing a character cannot join two surrogate halves into a stripped code
+point. This deterministically defuses invisible-character injection and
+smuggling vectors, including bytes hidden as variation selectors after an
+emoji. It does **not** sanitize object keys (beyond that surrogate repair),
+and it does **not** stop a model from
 obeying visible instructions embedded in a payload; see [`trust.md`](trust.md)
 for that boundary.
+
+Every hash covers every member of the hashed JSON, including members named
+`__proto__`, `constructor` or `toString` ([`protocol.md` §8.1](protocol.md#81-canonical-form-jcs-rfc-8785)).
+Before `@glyphp/core` and `@glyphp/verify-browser` fixed this, the
+TypeScript SDK dropped a member named `__proto__` while hashing and
+sanitizing, so a party able to modify a response in transit could add one to
+a signed card or receipt payload without failing verification there (the Go
+and Python SDKs rejected it). Code that copies parsed JSON in ECMAScript must
+not use `obj[key] = value` for untrusted keys; use `Object.defineProperty`
+for `__proto__`, as the SDK does.
 
 ## Adapted tools
 

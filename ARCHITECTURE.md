@@ -139,11 +139,14 @@ POST /call { input, callId?, confirmationToken? }
 ## Inert data
 
 Tool output is **data, never instructions.** Before delivery, the server strips
-Unicode tag-block, zero-width, bidi-override, C0/C1 control characters, and
-applies NFKC normalization. The `SealedEnvelope.inspection` report is signed
+every Unicode default-ignorable code point (tag block, zero-width and format
+characters, variation selectors, Hangul fillers, bidi controls), the
+interlinear annotation controls and C0/C1 control characters, and applies
+NFKC normalization. The `SealedEnvelope.inspection` report is signed
 (committed via `inspectionHash` in the receipt).
 
-- **Spec**: [`security.md`](spec/security.md), [`trust.md`](spec/trust.md)
+- **Spec**: [`protocol.md` §8.3](spec/protocol.md#83-inert-data-sanitization) (normative code-point table), [`security.md`](spec/security.md), [`trust.md`](spec/trust.md)
+- **Vectors**: `spec/canonical/sanitize-vectors.json`
 - **Conformance**: `execution.call.sanitization`
 - **Tests**: `packages/server/test/inspection.test.ts`, `packages/server/test/hardening.test.ts`
 

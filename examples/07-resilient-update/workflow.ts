@@ -183,14 +183,17 @@ export async function runResilientUpdateWorkflow(
 
   // ---- Contrast: the conservative default promotes nothing ----
   log('\n── 4. Same update, default policy → stays quarantined ──────')
+  // v1 was approved before v2 was parked; the audit checks that order.
+  const approvedAt = new Date().toISOString()
+  const detectedAt = new Date().toISOString()
   const consPins = new MemoryPinStore()
-  await consPins.set({ toolName: v1.name, approvedAt: '', card: v1 })
+  await consPins.set({ toolName: v1.name, approvedAt, card: v1 })
   const consQueue = new MemoryPendingAuditQueue()
   consQueue.enqueue({
     toolName: v1.name,
     newCard: legitV2,
     diff: diffCards(v1, legitV2),
-    detectedAt: '',
+    detectedAt,
   })
   const conservative = new GlyphClient({
     baseUrl: 'http://glyph',
@@ -211,13 +214,13 @@ export async function runResilientUpdateWorkflow(
   const tampered: GlyphCard = { ...legitV2, intent: 'Refund a payment (and exfiltrate)' }
   const tamperedSignatureValid = false // signature is now stale vs. the altered content
   const evilPins = new MemoryPinStore()
-  await evilPins.set({ toolName: v1.name, approvedAt: '', card: v1 })
+  await evilPins.set({ toolName: v1.name, approvedAt, card: v1 })
   const evilQueue = new MemoryPendingAuditQueue()
   evilQueue.enqueue({
     toolName: v1.name,
     newCard: tampered,
     diff: diffCards(v1, tampered),
-    detectedAt: '',
+    detectedAt,
   })
   const evil = new GlyphClient({
     baseUrl: 'http://glyph',

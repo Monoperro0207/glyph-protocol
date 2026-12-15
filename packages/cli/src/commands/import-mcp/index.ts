@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { stdin, stdout } from 'node:process'
 import { createInterface } from 'node:readline/promises'
+import { safeText } from '../../terminal-safe.js'
 import { ADAPTERS, ALL_CLIENT_IDS } from './clients/index.js'
 import { emitServerProject, emitTopLevelIndex } from './emitter.js'
 import { importOneServer } from './importer.js'
@@ -61,13 +62,15 @@ export async function runImportMcp(input: RunImportMcpInput): Promise<ImportResu
       imported.push(result)
       port++
       console.log(
-        `[glyph] imported ${config.source}/${config.name} → ${outDir} ` +
+        `[glyph] imported ${safeText(config.source)}/${safeText(config.name)} → ${safeText(outDir)} ` +
           `(port ${result.port}, ${result.toolCount} tools)`,
       )
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e)
       skipped.push({ config, reason })
-      console.warn(`[glyph] skipped ${config.source}/${config.name}: ${reason}`)
+      console.warn(
+        `[glyph] skipped ${safeText(config.source)}/${safeText(config.name)}: ${safeText(reason)}`,
+      )
     }
   }
 
@@ -117,9 +120,9 @@ async function interactiveSelect(): Promise<McpServerConfig[]> {
       detected.push({ id, displayName: adapter.displayName, configs })
     } catch (e) {
       console.warn(
-        `[glyph] could not read ${adapter.displayName} config: ${
-          e instanceof Error ? e.message : String(e)
-        }`,
+        `[glyph] could not read ${adapter.displayName} config: ${safeText(
+          e instanceof Error ? e.message : String(e),
+        )}`,
       )
     }
   }
@@ -160,7 +163,7 @@ async function pickFromList(
         c.transport.kind === 'stdio'
           ? `${c.transport.command} ${(c.transport.args ?? []).join(' ')}`
           : c.transport.url
-      console.log(`  ${i + 1}) ${c.name} → ${t}`)
+      console.log(`  ${i + 1}) ${safeText(c.name)} → ${safeText(t)}`)
     })
     const pick = (
       await rl.question('\nWhich to import? [comma-separated indices, or "all"]: ')
@@ -186,7 +189,9 @@ function printDryRunPlan(configs: McpServerConfig[], options: ImportOptions): vo
       c.transport.kind === 'stdio'
         ? `${c.transport.command} ${(c.transport.args ?? []).join(' ')}`
         : c.transport.url
-    console.log(`  - ${c.source}/${c.name} → port ${port}, transport ${c.transport.kind}: ${t}`)
+    console.log(
+      `  - ${safeText(c.source)}/${safeText(c.name)} → port ${port}, transport ${safeText(c.transport.kind)}: ${safeText(t)}`,
+    )
     port++
   }
   console.log('\n(no files written — drop --dry-run to commit)')
