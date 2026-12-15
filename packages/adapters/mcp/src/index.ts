@@ -217,12 +217,87 @@ function buildZodInput(schema?: JsonSchema): z.ZodTypeAny {
   }
   const properties = schema.properties as Record<string, JsonSchema>
   const required = new Set(Array.isArray(schema.required) ? (schema.required as string[]) : [])
+  return objectValidator(
+    Object.entries(properties).map(([key, propSchema]) => [
+      key,
+      jsonTypeToZod(propSchema),
+      required.has(key),
+    ]),
+  )
+}
+
+/**
+ * Builds the validator for an object with declared properties.
+ *
+ * `z.object()` cannot express a property named `__proto__`: it ignores that
+ * shape key and drops the member from what it parses, so a schema declaring it
+ * (JSON.parse creates it as an ordinary member) would go unvalidated and the
+ * value would never reach the handler. When one is declared, the object is
+ * parsed as usual and that member is checked separately: validated against
+ * its schema when the input has it as an own member, reported when it is
+ * required and missing, and kept on the result as an own member.
+ */
+function objectValidator(
+  fields: Array<[key: string, field: z.ZodTypeAny, required: boolean]>,
+): z.ZodTypeAny {
   const shape: Record<string, z.ZodTypeAny> = {}
-  for (const [key, propSchema] of Object.entries(properties)) {
-    const field = jsonTypeToZod(propSchema)
-    shape[key] = required.has(key) ? field : field.optional()
+  let proto: { field: z.ZodTypeAny; required: boolean } | undefined
+  for (const [key, field, required] of fields) {
+    if (key === '__proto__') proto = { field, required }
+    else shape[key] = required ? field : field.optional()
   }
-  return z.object(shape).passthrough()
+  const base = z.object(shape).passthrough()
+  if (!proto) return base
+  const { field, required } = proto
+
+  return z.unknown().transform((value, ctx) => {
+    let ok = true
+    const parsed = base.safeParse(value)
+    if (!parsed.success) {
+      ok = false
+      for (const issue of parsed.error.issues) {
+        ctx.issues.push({ ...issue, input: value } as z.core.$ZodRawIssue)
+      }
+    }
+    let member: { value: unknown } | undefined
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      if (Object.hasOwn(value, '__proto__')) {
+        const raw = (value as Record<string, unknown>).__proto__
+        const result = field.safeParse(raw)
+        if (result.success) {
+          member = { value: result.data }
+        } else {
+          ok = false
+          for (const issue of result.error.issues) {
+            ctx.issues.push({
+              ...issue,
+              input: raw,
+              path: ['__proto__', ...issue.path],
+            } as z.core.$ZodRawIssue)
+          }
+        }
+      } else if (required) {
+        ok = false
+        ctx.issues.push({
+          code: 'custom',
+          message: 'Invalid input: expected a "__proto__" member, received undefined',
+          input: value,
+          path: ['__proto__'],
+        })
+      }
+    }
+    if (!ok || !parsed.success) return z.NEVER
+    const out = parsed.data as Record<string, unknown>
+    if (member) {
+      Object.defineProperty(out, '__proto__', {
+        value: member.value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      })
+    }
+    return out
+  })
 }
 
 /**
@@ -268,12 +343,13 @@ function jsonTypeToZod(schema: JsonSchema | undefined): z.ZodTypeAny {
         const required = new Set(
           Array.isArray(schema.required) ? (schema.required as string[]) : [],
         )
-        const shape: Record<string, z.ZodTypeAny> = {}
-        for (const [key, prop] of Object.entries(props as Record<string, JsonSchema>)) {
-          const field = jsonTypeToZod(prop)
-          shape[key] = required.has(key) ? field : field.optional()
-        }
-        return z.object(shape).passthrough()
+        return objectValidator(
+          Object.entries(props as Record<string, JsonSchema>).map(([key, prop]) => [
+            key,
+            jsonTypeToZod(prop),
+            required.has(key),
+          ]),
+        )
       }
       return z.record(z.string(), z.unknown())
     }
