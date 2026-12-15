@@ -259,7 +259,7 @@ function buildInputSchema(op: Operation, doc: OpenApiDoc): JsonSchema {
   const properties: Record<string, unknown> = {}
   const required: string[] = []
   for (const param of op.parameters ?? []) {
-    properties[param.name] = resolveRefs(param.schema ?? {}, doc)
+    setOwn(properties, param.name, resolveRefs(param.schema ?? {}, doc))
     if (param.required) required.push(param.name)
   }
   const bodySchema = op.requestBody?.content?.['application/json']?.schema
@@ -378,7 +378,9 @@ function buildHandler(
     const cookies: string[] = []
 
     for (const param of params) {
-      const value = input[param.name]
+      // Own members only: `input['__proto__']` on an object without that member
+      // is Object.prototype, which would be sent upstream as "[object Object]".
+      const value = Object.hasOwn(input, param.name) ? input[param.name] : undefined
       if (value === undefined) continue
       switch (param.in) {
         case 'path':
@@ -388,7 +390,7 @@ function buildHandler(
           appendQuery(query, param, value)
           break
         case 'header':
-          headers[param.name] = String(value)
+          setOwn(headers, param.name, String(value))
           break
         case 'cookie':
           cookies.push(`${param.name}=${encodeURIComponent(String(value))}`)
@@ -466,7 +468,7 @@ function applySecurity(
       if (scheme.type === 'apiKey' && scheme.name) {
         const value = credential.type === 'apiKey' ? credential.value : undefined
         if (!value) continue
-        if (scheme.in === 'header') headers[scheme.name] = value
+        if (scheme.in === 'header') setOwn(headers, scheme.name, value)
         else if (scheme.in === 'query') query.set(scheme.name, value)
         else if (scheme.in === 'cookie') {
           cookies.push(`${scheme.name}=${encodeURIComponent(value)}`)
@@ -494,6 +496,21 @@ async function parseResponse(res: Response): Promise<unknown> {
   return { raw: text, contentType }
 }
 
+/**
+ * Sets `obj[key] = value` as an own, enumerable data property for every key.
+ * Plain assignment cannot do that for `__proto__`: it runs the inherited
+ * setter, which replaces the prototype and creates no member. JSON documents
+ * (parsed with `JSON.parse`) can carry `__proto__` as an ordinary member name,
+ * and a copy must keep it as one rather than inherit from its value.
+ */
+function setOwn<T>(obj: Record<string, T>, key: string, value: T): void {
+  if (key === '__proto__') {
+    Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true })
+  } else {
+    obj[key] = value
+  }
+}
+
 function resolveRefs(node: unknown, doc: OpenApiDoc, seen: Set<string> = new Set()): unknown {
   if (Array.isArray(node)) return node.map((n) => resolveRefs(n, doc, seen))
   if (node !== null && typeof node === 'object') {
@@ -506,7 +523,7 @@ function resolveRefs(node: unknown, doc: OpenApiDoc, seen: Set<string> = new Set
     }
     const out: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
-      out[key] = resolveRefs(value, doc, seen)
+      setOwn(out, key, resolveRefs(value, doc, seen))
     }
     return out
   }
@@ -518,7 +535,9 @@ function pointerLookup(doc: OpenApiDoc, ref: string): unknown {
   let current: unknown = doc
   for (const part of ref.slice(2).split('/')) {
     const key = part.replace(/~1/g, '/').replace(/~0/g, '~')
-    if (current !== null && typeof current === 'object') {
+    // Own members only, so a pointer segment such as `constructor` or a
+    // missing `__proto__` cannot resolve to something inherited.
+    if (current !== null && typeof current === 'object' && Object.hasOwn(current, key)) {
       current = (current as Record<string, unknown>)[key]
     } else {
       return undefined
