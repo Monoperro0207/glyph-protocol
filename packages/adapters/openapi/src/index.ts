@@ -329,7 +329,7 @@ function objectValidator(
     let member: { value: unknown } | undefined
     if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
       if (Object.hasOwn(value, '__proto__')) {
-        const raw = (value as Record<string, unknown>).__proto__
+        const raw = Object.getOwnPropertyDescriptor(value, '__proto__')?.value
         const result = field.safeParse(raw)
         if (result.success) {
           member = { value: result.data }
