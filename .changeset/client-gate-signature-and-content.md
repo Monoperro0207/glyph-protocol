@@ -1,5 +1,5 @@
 ---
-'@glyphp/client': minor
+'@glyphp/client': major
 ---
 
 Security fix: five gaps in the client's pin and update gates are closed.

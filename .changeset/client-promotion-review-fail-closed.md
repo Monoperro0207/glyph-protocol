@@ -1,5 +1,5 @@
 ---
-"@glyphp/client": minor
+"@glyphp/client": major
 "@glyphp/cli": patch
 ---
 
