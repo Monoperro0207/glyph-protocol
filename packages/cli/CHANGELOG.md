@@ -1,5 +1,44 @@
 # @glyphp/cli
 
+## 1.3.7
+
+### Patch Changes
+
+- ce2b306: Descriptive card changes no longer re-pin a tool without a human. `intent`, `examples`, `failureModes`, `tags` and `name` are text the model reads, so an update that rewrites only those fields (diff severity `review`) can carry a prompt injection ("tool description poisoning"). Several paths accepted such an update on their own; they now fail closed. This narrows the attack but is not a complete defense: pinning governs what is executed, and the shipped integrations and the MCP bridge build tool descriptions from the unsigned `/lexicon` entry or a freshly fetched card, so the model can still read a new description while calls run the pinned card.
+  
+  **Behavior change for clients with a `PinStore` but without `secureMode`.** `call()` used to silently re-pin a changed tool whose diff was review-only and run the new card, whatever `autoApproveReviewChanges` said: the option was only honored in `secureMode`. It now governs in every mode, and its default (`false`) applies: a review-only change is refused with `GlyphNotApprovedError` like any other change, or parked for audit while the stable pin keeps running when `resilientUpdates` is on. This matches the documented gate ("`call()` refuses any tool that is new, changed, or revoked"). To keep the old behavior, pass `autoApproveReviewChanges: true`. `secureMode` clients and `GlyphClient.production()` are unaffected.
+  
+  **Changes the diff cannot see.** The card id hashes all of `cost`, but `diffCards()` records only five of its subfields, so a new key such as `cost.note` changed the id with nothing recorded and passed as review-only. Before treating any change as review-only, the client now checks that the recorded changes explain the whole id change (new export `diffExplainsContent()`); any residue needs a human, even with `autoApproveReviewChanges: true` and under every promotion policy.
+  
+  **Autonomous promotion.** `evaluatePromotion()` used to promote any audited update whose diff had no breaking change, under every policy including the empty `{}`, so `processAudits()` re-pinned review-only updates with no human. Every `review`-severity change now needs the new explicit `allowReviewChanges` opt-in in `AutoPromotionPolicy`, and the withheld decision names the changed fields. An update whose diff records no classified change is never promoted, and a change marked `breaking` needs `allowBreaking` even if the diff's `requiresApproval` disagrees. An empty policy `{}` now promotes nothing, as documented. Policies that relied on descriptive updates being promoted must add `allowReviewChanges: true`.
+  
+  **The audit no longer trusts the stored diff.** `auditPending()` / `processAudits()` used to judge a parked update on the diff saved in its queue entry, so a stale or edited entry (for example in a `FilePendingAuditQueue` file) claiming a harmless change could get a contract change promoted. The audit now recomputes `diffCards(currentPin.card, newCard)` and reports that diff (new export `checkPendingDiff()`). It fails, with a note, when the tool has no current pin or the pin is revoked, when the parked card is filed under another tool's name, when the update was detected before the current pin was approved (or either timestamp is unreadable), when the recomputed diff differs from the stored one, or when the diff does not explain the whole change. `glyph audit list` now shows the recomputed diff, flags entries that fail these checks, and exits non-zero for them; it reads pins from `~/.glyph/pins.json`.
+  
+  **Promotion pins exactly what was judged.** `processAudits()` used to re-read the queue after the audit and pin whatever card had the audited id; the id excludes `publicKey`, so a key-swapped copy parked during the audit was pinned on a report that said `keyChanged: false`, and a human approval made during the pass was overwritten. Promotion now pins the audited snapshot, and only if, right before the write, the queue still holds that exact card and the pin is still the base the audit diffed against. `approveCard()` and `revokeTool()` also drop the tool's parked update, so a stale entry cannot undo a later human decision such as a rollback.
+- ce2b306: Security fix: `diffCards()` now compares every field the card id hashes, so two cards with different ids always produce a non-empty diff that accounts for the whole difference. Before, it compared a hand-kept field list and only five `cost` subfields, so a new key such as `cost.note` changed the id while the diff recorded nothing. The compared fields are now derived from the canonical field list (exported as `CANONICAL_FIELDS`, with the `CanonicalField` type), `cost` is compared over the union of both cards' keys and reported as `cost.<key>`, and `cost` is reported as a whole when either side is not an object or holds a key that cannot be a dotted path (contains `.`, or names an `Object.prototype` member such as `constructor`). A changed field with no severity entry (an unknown `cost` key, `cost` as a whole, a future canonical field) is now `breaking` rather than `review`, so an update that adds, removes or changes an unknown `cost` key requires approval. Existing `field` strings and their order are unchanged.
+  
+  `glyph audit list` takes `--pins <pin-store-path>` to recompute diffs against a pin store other than `~/.glyph/pins.json`. `glyph approve` and `glyph revoke` now also drop the tool's parked update from the pending-audit queue file (`~/.glyph/pending-audits.json`), so a stale entry no longer lingers after a human decision.
+- ce2b306: Security fix: `FilePinStore` and `FilePendingAuditQueue` no longer serve or write stale state when several processes share the files, and the `glyph` CLI no longer prints card-controlled terminal escapes.
+  
+  **A human decision made in another process is seen and kept.** Both stores loaded their file once, answered every later read from that in-memory copy, and wrote the whole copy back on each change. A running agent therefore never saw `glyph revoke` or `glyph approve`: it kept calling a revoked tool, and its next write (for example an audit promotion) put back the pin and the parked update the human had just removed, erasing the revocation. Now every `get`/`list` re-reads the file, and every write is a read-modify-write of the current file that changes only its own key, under an exclusive lock file next to the store (`<file>.lock`, with stale-lock recovery and a bounded wait), committed atomically (fsynced temp file in the same directory + rename). Two writers, in one process or several, no longer lose each other's update.
+  
+  **Corrupt files fail closed.** A store file that is empty, not valid JSON or of the wrong shape now raises a `StoreFileError` that names the file, on reads and writes alike; it is never treated as empty or overwritten.
+  
+  **New, optional.** Both stores take an optional second constructor argument `{ lockTimeoutMs, staleLockMs }` (defaults 10 s and 30 s) and expose `path`. `FilePinStore.update(toolName, fn)` and `FilePendingAuditQueue.update(toolName, fn)` are a compare-and-set on one key: `fn` gets the current on-disk value under the write lock and returns the new value, `undefined` to leave it, or (queue only) `null` to remove it.
+  
+  **CLI.** Every string that comes from a card, a server, a manifest, a key registry or a store file is printed with control characters (C0, C1, ESC, DEL), line separators, bidi controls and invisible format characters shown as visible `\u{…}` escapes, so a signed card can no longer redraw `glyph audit list` to hide a BREAKING verdict. `glyph approve` and `glyph revoke` take `--queue <path>` to name the pending-audit file (`glyph audit list` accepts `--queue` too; `--file` stays as an alias there). Both read the queue file before writing the pin: a corrupt queue now fails the command with no change. If the queue cannot be cleaned after the pin was written, the command says so and exits 1.
+- Updated dependencies [3d7f16b]
+- Updated dependencies [ce56cc6]
+- Updated dependencies [ce2b306]
+- Updated dependencies [ce2b306]
+- Updated dependencies [ce2b306]
+- Updated dependencies [ce2b306]
+- Updated dependencies [ce2b306]
+- Updated dependencies [ce2b306]
+  - @glyphp/adapter-mcp@1.1.5
+  - @glyphp/core@2.1.0
+  - @glyphp/client@2.0.0
+
 ## 1.3.6
 
 ### Patch Changes

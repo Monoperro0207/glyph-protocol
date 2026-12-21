@@ -1,5 +1,17 @@
 # @glyphp/server
 
+## 1.4.4
+
+### Patch Changes
+
+- ce2b306: Security fix: `sanitize()` now removes every Unicode `Default_Ignorable_Code_Point` plus the interlinear annotation controls U+FFF9–FFFB, from a fixed code-point table that is now normative in `spec/protocol.md` §8.3. Before, variation selectors (U+FE00–FE0F, U+E0100–E01EF, the usual way to hide bytes after an emoji), U+2060–2064, the soft hyphen, U+200E/200F, U+061C, U+180E, U+FFF9–FFFB, U+206A–206F and the Hangul fillers reached the model untouched, and NFKC turned U+3164 and U+FFA0 into U+1160, another invisible filler. New removals use the existing finding kinds (`bidi-override` for U+061C and U+200E–200F, `zero-width` for the rest), so no schema or wire change. `GlyphServer` envelopes and their signed `inspection` reports reflect the wider table. Emoji lose U+FE0F (U+200D was already stripped), so they arrive in text presentation. Receipts from older servers still verify; re-running `sanitize()` on a payload from an older server may report further removals.
+  
+  Second security fix: unpaired surrogates in a string (possible in JavaScript strings and from JSON `\udXXX` escapes) are now replaced with U+FFFD before anything is removed, in strings and in object keys (if two keys become equal, the later one wins). Before, removing a character between a high and a low half joined them into a tag character or variation selector after the pass that should have removed it, so the server signed and delivered it and a second `sanitize()` reported it. The replacement is not a finding, because Go's JSON decoder does it before the Go SDK's `Sanitize` can count it; the TypeScript, Go and Python SDKs now agree on output and report for the same JSON text. Findings are now sorted by path in code point order rather than UTF-16 code-unit order, which changes the report order (and `inspectionHash`) only for paths mixing characters above U+FFFF with U+E000–FFFF. The Go and Python SDKs' `nfkc-normalized` count, previously always 1, is now the number of changed code points, as in the TypeScript reference. `spec/protocol.md` §8.3 now states which parts of the report are identical across SDKs (strip table, surrogate repair) and which follow the runtime's Unicode version (NFKC).
+- Updated dependencies [ce2b306]
+- Updated dependencies [ce2b306]
+- Updated dependencies [ce2b306]
+  - @glyphp/core@2.1.0
+
 ## 1.4.3
 
 ### Patch Changes

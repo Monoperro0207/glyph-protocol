@@ -1,5 +1,14 @@
 # @glyphp/attestation-sigstore
 
+## 1.0.1
+
+### Patch Changes
+
+- Updated dependencies [ce2b306]
+- Updated dependencies [ce2b306]
+- Updated dependencies [ce2b306]
+  - @glyphp/core@2.1.0
+
 ## 1.0.0
 
 ### Major Changes
