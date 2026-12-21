@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-14T20:37:12.755Z",
+  "generated": "2026-12-21T20:52:22.407Z",
   "cases": [
     {
       "name": "primitive-null",
@@ -175,6 +175,21 @@
       "name": "prototype-member-keys",
       "inputJson": "{\"toString\":\"t\",\"constructor\":{\"name\":\"c\",\"prototype\":1},\"hasOwnProperty\":true,\"valueOf\":null,\"__defineGetter__\":0,\"isPrototypeOf\":[]}",
       "sha256": "f40a1a16630f8de3827e03c1a9904d4203c3a708b8050f48f29950c9f4b16261"
+    },
+    {
+      "name": "jcs-line-separators",
+      "inputJson": "{\"a\\u2028\":\"x\\u2028y\\u2029z\"}",
+      "sha256": "064980e2de1f15fa991f021cdda35f49a8b2816fe085287a66bd0ca1321cf859"
+    },
+    {
+      "name": "jcs-escaped-backslash",
+      "inputJson": "\"\\\\u2028 \\\\\\\\u2029 \\\\\\u2028\"",
+      "sha256": "aaa98a1b926de69166c3bc2b678031280afd5af528f16b598be8f3819ad55adf"
+    },
+    {
+      "name": "jcs-string-escapes",
+      "inputJson": "\"\\u0000\\u0008\\u0009\\u000a\\u000b\\u000c\\u000d\\u001f\\u007f\\u0085\\u00a0\\/<>&\\\"\\\\\"",
+      "sha256": "60fdded19e96fb92e4a548b3de360b02683b0bf238bbf3695ce1e74c0014d2a1"
     }
   ]
 }

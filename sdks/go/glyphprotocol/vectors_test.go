@@ -76,6 +76,28 @@ func TestCanonicalizeMatchesReference(t *testing.T) {
 	}
 }
 
+// Values built in Go rather than decoded from JSON: the vectors cannot carry
+// invalid UTF-8 or typed containers.
+func TestCanonicalBytesStringEscapes(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		in   any
+		want string
+	}{
+		{"invalid UTF-8", "a\xffb", "\"a\ufffdb\""},
+		{"line separators in a typed slice", []string{"\u2028", "\u2029"}, "[\"\u2028\",\"\u2029\"]"},
+		{"escape text kept", `\u2028\ufffd`, `"\\u2028\\ufffd"`},
+	} {
+		got, err := CanonicalBytes(c.in)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if string(got) != c.want {
+			t.Errorf("%s: want %q, got %q", c.name, c.want, string(got))
+		}
+	}
+}
+
 func TestHashingMatchesReference(t *testing.T) {
 	cases := loadVectors(t, "hashing-vectors.json")["cases"].([]any)
 	for _, raw := range cases {

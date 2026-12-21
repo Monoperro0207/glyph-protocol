@@ -12,8 +12,8 @@ and Go module tags) as the source of truth for exact release numbers.
 | Wire protocol | **1.0** (stable) | [`spec/protocol.md`](../spec/protocol.md) |
 | npm `@glyphp/*` packages | **1.x** unless package metadata declares a newer major | `packages/*/package.json` + npm |
 | `@glyphp/exporter-otel` | **0.x** additive exporter package | `packages/exporter-otel/package.json` + npm |
-| Python `glyph-protocol` | **1.0.x** | [`sdks/python/pyproject.toml`](../sdks/python/pyproject.toml) + PyPI |
-| Go `glyphprotocol` module | **v1.0.x** | `sdks/go/glyphprotocol` tags |
+| Python `glyph-protocol` | **1.x** | [`sdks/python/pyproject.toml`](../sdks/python/pyproject.toml) + PyPI |
+| Go `glyphprotocol` module | **v1.x** | `sdks/go/glyphprotocol` tags |
 
 ## Compatibility statement
 
@@ -23,11 +23,11 @@ A consumer using **wire protocol 1.0** can talk to:
   declared a newer major for package-level behavior,
 - integration packages on the **1.x** line,
 - `@glyphp/exporter-otel` on the **0.x** line,
-- the Python SDK on the **1.0.x** line,
-- the Go SDK on the **v1.0.x** line.
+- the Python SDK on the **1.x** line,
+- the Go SDK on the **v1.x** line.
 
 ```text
-wire 1.0  ↔  npm @glyphp/* compatible lines  ↔  py glyph-protocol 1.0.x  ↔  go glyphprotocol v1.0.x
+wire 1.0  ↔  npm @glyphp/* compatible lines  ↔  py glyph-protocol 1.x  ↔  go glyphprotocol v1.x
 ```
 
 A handshake against a server speaking a different major wire protocol is

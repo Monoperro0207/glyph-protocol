@@ -59,7 +59,8 @@ func utf16Less(a, b string) bool {
 }
 
 // appendJSONScalar encodes a single scalar with encoding/json semantics but
-// without HTML escaping or the encoder's trailing newline.
+// without HTML escaping, the encoder's trailing newline, or its non-JCS
+// escapes (see appendUnescaped).
 func appendJSONScalar(buf *bytes.Buffer, v any) error {
 	var tmp bytes.Buffer
 	enc := json.NewEncoder(&tmp)
@@ -71,15 +72,49 @@ func appendJSONScalar(buf *bytes.Buffer, v any) error {
 	if n := len(out); n > 0 && out[n-1] == '\n' {
 		out = out[:n-1]
 	}
-	buf.Write(out)
+	appendUnescaped(buf, out)
 	return nil
+}
+
+// appendUnescaped copies encoded JSON to buf, writing as raw UTF-8 the three
+// characters encoding/json escapes although JSON does not require it: U+2028
+// and U+2029 (always escaped, even with SetEscapeHTML(false)) and the U+FFFD
+// it substitutes for invalid UTF-8. JCS escapes only `"`, `\` and controls
+// below U+0020, so leaving these escaped would change the hash.
+func appendUnescaped(buf *bytes.Buffer, encoded []byte) {
+	for i := 0; i < len(encoded); i++ {
+		if encoded[i] != '\\' || i+1 >= len(encoded) {
+			buf.WriteByte(encoded[i])
+			continue
+		}
+		if i+6 <= len(encoded) {
+			raw := ""
+			switch string(encoded[i : i+6]) {
+			case `\u2028`:
+				raw = "\u2028"
+			case `\u2029`:
+				raw = "\u2029"
+			case `\ufffd`:
+				raw = "\ufffd"
+			}
+			if raw != "" {
+				buf.WriteString(raw)
+				i += 5
+				continue
+			}
+		}
+		// Copy the escape as a pair, so the second half of `\\` is never
+		// taken for the start of another escape.
+		buf.Write(encoded[i : i+2])
+		i++
+	}
 }
 
 // appendCanonical writes the RFC 8785 canonical JSON encoding of `value`.
 // Numbers already serialize ECMAScript-style under encoding/json (shortest
 // round-trip, exponent form outside [1e-6, 1e21), `1e-7` not `1e-07`) — the
-// only divergences handled here are negative zero (JCS: `0`) and map key
-// order (JCS: UTF-16 code units).
+// divergences handled here are negative zero (JCS: `0`), map key order (JCS:
+// UTF-16 code units) and needless string escapes (see appendUnescaped).
 func appendCanonical(buf *bytes.Buffer, value any) error {
 	switch v := value.(type) {
 	case map[string]any:

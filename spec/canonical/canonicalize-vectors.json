@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-14T20:37:12.754Z",
+  "generated": "2026-12-21T20:52:22.404Z",
   "cases": [
     {
       "name": "primitive-null",
@@ -175,6 +175,21 @@
       "name": "prototype-member-keys",
       "inputJson": "{\"toString\":\"t\",\"constructor\":{\"name\":\"c\",\"prototype\":1},\"hasOwnProperty\":true,\"valueOf\":null,\"__defineGetter__\":0,\"isPrototypeOf\":[]}",
       "canonical": "{\"__defineGetter__\":0,\"constructor\":{\"name\":\"c\",\"prototype\":1},\"hasOwnProperty\":true,\"isPrototypeOf\":[],\"toString\":\"t\",\"valueOf\":null}"
+    },
+    {
+      "name": "jcs-line-separators",
+      "inputJson": "{\"a\\u2028\":\"x\\u2028y\\u2029z\"}",
+      "canonical": "{\"a \":\"x y z\"}"
+    },
+    {
+      "name": "jcs-escaped-backslash",
+      "inputJson": "\"\\\\u2028 \\\\\\\\u2029 \\\\\\u2028\"",
+      "canonical": "\"\\\\u2028 \\\\\\\\u2029 \\\\ \""
+    },
+    {
+      "name": "jcs-string-escapes",
+      "inputJson": "\"\\u0000\\u0008\\u0009\\u000a\\u000b\\u000c\\u000d\\u001f\\u007f\\u0085\\u00a0\\/<>&\\\"\\\\\"",
+      "canonical": "\"\\u0000\\b\\t\\n\\u000b\\f\\r\\u001f /<>&\\\"\\\\\""
     }
   ]
 }

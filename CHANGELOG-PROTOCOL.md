@@ -5,6 +5,14 @@ CHANGELOGs in each `packages/*/CHANGELOG.md`. The wire version is the
 `PROTOCOL_VERSION` constant in `@glyphp/types` — clients and servers must
 agree on it at the handshake.
 
+## 1.0 — 2026-12-21 update: the Go SDK hashes U+2028 and U+2029 as JCS requires
+
+Wire protocol stays `1.0`. The canonical form in [`spec/protocol.md` §8.1](spec/protocol.md#81-canonical-form-jcs-rfc-8785) is unchanged; this brings the Go SDK into line with it.
+
+- **Line separators are written raw.** Go's `encoding/json` always escapes U+2028 and U+2029, so the Go SDK's hash of any value containing one differed from the TypeScript and Python SDKs, and `VerifyGlyph` / `VerifyReceipt` rejected validly signed data. Invalid UTF-8 in a value built in Go is now hashed as a raw U+FFFD for the same reason.
+- **SDK releases.** Go `v1.1.0` is the first Go release with the JCS canonical form, `requiredScopes` in the card id and the 2026-12-14 sanitizer; it needs Go 1.26. Python `1.3.0` is the first Python release with that sanitizer; its hashes are the same as in 1.2.0.
+- **Vectors.** `spec/canonical/` adds `jcs-line-separators`, `jcs-escaped-backslash` and `jcs-string-escapes`; existing cases are unchanged.
+
 ## 1.0 — 2026-12-14 update: every member is hashed; integer-like keys sort as strings; NFKC without the stream-safe limit
 
 Wire protocol stays `1.0`. The canonical form in [`spec/protocol.md` §8.1](spec/protocol.md#81-canonical-form-jcs-rfc-8785) is unchanged (JCS); these fixes bring the TypeScript and Go SDKs into line with it.
