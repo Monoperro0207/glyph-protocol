@@ -33,7 +33,16 @@ publishing can bypass the provenance assumptions documented for consumers.
 
 ## 2. Python SDK
 
-If the Python SDK changed, publish it through the project-approved release path.
+If the Python SDK changed:
+
+1. Bump `version` in `sdks/python/pyproject.toml` and merge it to `main`.
+2. In the Actions tab, run the `Release Python SDK` workflow on `main`
+   (`.github/workflows/release-python.yml`). It builds the package, runs the
+   test suite against the built wheel, and publishes to PyPI through trusted
+   publishing/OIDC with attestations.
+
+PyPI never accepts the same version twice, so a mistake needs a new version.
+
 For manual verification builds only:
 
 ```bash
