@@ -1,8 +1,8 @@
 # glyphprotocol — Go SDK
 
 Verify Glyph Protocol cards, receipts and key registries from Go.
-Implements Glyph Protocol 1.0; uses the Go standard library only
-(`crypto/ed25519`, `crypto/sha256`, `encoding/json`, `net/http`).
+Implements Glyph Protocol 1.0 with the Go standard library plus
+`golang.org/x/text` (Unicode normalization). Requires Go 1.26 or later.
 
 ## Install
 
@@ -13,9 +13,17 @@ go get github.com/Monoperro0207/glyph-protocol/sdks/go/glyphprotocol
 ## Verify a card
 
 ```go
-import "github.com/Monoperro0207/glyph-protocol/sdks/go/glyphprotocol"
+import (
+    "context"
 
-card, _ := glyphprotocol.FetchCard("https://example.com", "refund-payment")
+    "github.com/Monoperro0207/glyph-protocol/sdks/go/glyphprotocol"
+)
+
+client := glyphprotocol.NewClient("https://example.com")
+card, err := client.GetCard(context.Background(), "refund-payment", "")
+if err != nil {
+    panic(err)
+}
 if ok, _ := glyphprotocol.VerifyGlyph(card); !ok {
     panic("card did not verify")
 }

@@ -16,7 +16,7 @@
 [![npm integrations](https://img.shields.io/npm/v/@glyphp/integration-vercel-ai?label=%40glyphp%2Fintegration--*)](https://www.npmjs.com/org/glyphp)
 [![npm exporter-otel](https://img.shields.io/npm/v/@glyphp/exporter-otel?label=%40glyphp%2Fexporter--otel)](https://www.npmjs.com/package/@glyphp/exporter-otel)
 [![Python SDK](https://img.shields.io/pypi/v/glyph-protocol?label=pypi%20glyph-protocol)](https://pypi.org/project/glyph-protocol/)
-[![Go SDK](https://img.shields.io/badge/go%20sdk-v1.0.0-00ADD8)](sdks/go/glyphprotocol)
+[![Go SDK](https://img.shields.io/badge/go%20sdk-v1.1.0-00ADD8)](sdks/go/glyphprotocol)
 [![conformance](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FMonoperro0207%2Fglyph-protocol%2Fmain%2Fdocs%2Fconformance-badge.json)](packages/conformance)
 [![CI](https://github.com/Monoperro0207/glyph-protocol/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Monoperro0207/glyph-protocol/actions/workflows/ci.yml)
 

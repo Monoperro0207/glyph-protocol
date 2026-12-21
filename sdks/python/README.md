@@ -12,6 +12,7 @@ pip install glyph-protocol
 ## Verify a card
 
 ```python
+import httpx
 from glyph_protocol import verify_glyph
 
 card = httpx.get("https://example.com/glyphs/refund-payment").json()

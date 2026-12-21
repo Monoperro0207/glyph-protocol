@@ -117,6 +117,17 @@ const rawJsonCases = [
     inputJson:
       '{"toString":"t","constructor":{"name":"c","prototype":1},"hasOwnProperty":true,"valueOf":null,"__defineGetter__":0,"isPrototypeOf":[]}',
   },
+  // U+2028 and U+2029 need no escaping in JSON, so JCS writes them raw. Go's
+  // encoding/json escapes them even with HTML escaping off.
+  { name: 'jcs-line-separators', inputJson: '{"a\\u2028":"x\\u2028y\\u2029z"}' },
+  // A backslash followed by the text "u2028" is not that escape.
+  { name: 'jcs-escaped-backslash', inputJson: '"\\\\u2028 \\\\\\\\u2029 \\\\\\u2028"' },
+  // Everything JCS does escape, plus characters often escaped needlessly.
+  {
+    name: 'jcs-string-escapes',
+    inputJson:
+      '"\\u0000\\u0008\\u0009\\u000a\\u000b\\u000c\\u000d\\u001f\\u007f\\u0085\\u00a0\\/<>&\\"\\\\"',
+  },
 ]
 
 const canonicalVectors = [
