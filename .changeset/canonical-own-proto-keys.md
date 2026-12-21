@@ -1,6 +1,5 @@
 ---
 '@glyphp/core': minor
-'@glyphp/verify-browser': minor
 ---
 
 Security fix: a JSON member named `__proto__` is now hashed and sanitized like any other member. `canonicalize()` and `sanitize()` copied objects with `obj[key] = value`, which for a `__proto__` key (created as an own member by `JSON.parse`) sets the copy's prototype instead of adding a member. `canonicalHash()`, `computeGlyphId()`, `verifyGlyph()`, `verifyReceipt()` and `diffCards()` therefore ignored such a member: a party able to modify a response could add `"__proto__": {...}` inside a signed card (for example in `input.properties.path`) or a receipt payload, and the TypeScript SDKs still accepted it while the Go and Python SDKs rejected it. `sanitize()` dropped the member from its output, reported findings for it anyway, and returned an object that inherited from the attacker's object. Both now create every key as an own data property; returned objects keep `Object.prototype` as their prototype, exactly like `JSON.parse` output, so deep equality, `JSON.stringify` and `structuredClone` behave as before.
