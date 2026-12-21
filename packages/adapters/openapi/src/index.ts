@@ -296,26 +296,26 @@ function buildZodInput(op: Operation, doc: OpenApiDoc): z.ZodTypeAny {
 /**
  * Builds the validator for an object with declared properties.
  *
- * `z.object()` cannot express a property named `__proto__`: it ignores that
- * shape key and drops the member from what it parses, so a schema declaring it
- * (JSON.parse creates it as an ordinary member) would go unvalidated and the
- * value would never reach the handler. When one is declared, the object is
- * parsed as usual and that member is checked separately: validated against
- * its schema when the input has it as an own member, reported when it is
- * required and missing, and kept on the result as an own member.
+ * `z.object()` reads each declared key with `input[key]`, so a property named
+ * after an `Object.prototype` member (`constructor`, `toString`, ...) that is
+ * missing from the input yields the inherited function: a valid input is
+ * rejected, or the function reaches the handler. It also cannot express
+ * `__proto__`: it ignores that shape key and drops the member from what it
+ * parses. Properties with such names are checked separately from the rest:
+ * validated against their schema when the input has them as own members,
+ * reported when required and missing, and kept on the result as own members.
  */
 function objectValidator(
   fields: Array<[key: string, field: z.ZodTypeAny, required: boolean]>,
 ): z.ZodTypeAny {
   const shape: Record<string, z.ZodTypeAny> = {}
-  let proto: { field: z.ZodTypeAny; required: boolean } | undefined
+  const inherited = new Map<string, { field: z.ZodTypeAny; required: boolean }>()
   for (const [key, field, required] of fields) {
-    if (key === '__proto__') proto = { field, required }
+    if (key in Object.prototype) inherited.set(key, { field, required })
     else shape[key] = required ? field : field.optional()
   }
   const base = z.object(shape).passthrough()
-  if (!proto) return base
-  const { field, required } = proto
+  if (inherited.size === 0) return base
 
   return z.unknown().transform((value, ctx) => {
     let ok = true
@@ -326,38 +326,40 @@ function objectValidator(
         ctx.issues.push({ ...issue, input: value } as z.core.$ZodRawIssue)
       }
     }
-    let member: { value: unknown } | undefined
+    const members: Array<[key: string, value: unknown]> = []
     if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-      if (Object.hasOwn(value, '__proto__')) {
-        const raw = Object.getOwnPropertyDescriptor(value, '__proto__')?.value
-        const result = field.safeParse(raw)
-        if (result.success) {
-          member = { value: result.data }
-        } else {
-          ok = false
-          for (const issue of result.error.issues) {
-            ctx.issues.push({
-              ...issue,
-              input: raw,
-              path: ['__proto__', ...issue.path],
-            } as z.core.$ZodRawIssue)
+      for (const [key, { field, required }] of inherited) {
+        if (Object.hasOwn(value, key)) {
+          const raw = Object.getOwnPropertyDescriptor(value, key)?.value
+          const result = field.safeParse(raw)
+          if (result.success) {
+            members.push([key, result.data])
+          } else {
+            ok = false
+            for (const issue of result.error.issues) {
+              ctx.issues.push({
+                ...issue,
+                input: raw,
+                path: [key, ...issue.path],
+              } as z.core.$ZodRawIssue)
+            }
           }
+        } else if (required) {
+          ok = false
+          ctx.issues.push({
+            code: 'custom',
+            message: `Invalid input: expected a "${key}" member, received undefined`,
+            input: value,
+            path: [key],
+          })
         }
-      } else if (required) {
-        ok = false
-        ctx.issues.push({
-          code: 'custom',
-          message: 'Invalid input: expected a "__proto__" member, received undefined',
-          input: value,
-          path: ['__proto__'],
-        })
       }
     }
     if (!ok || !parsed.success) return z.NEVER
     const out = parsed.data as Record<string, unknown>
-    if (member) {
-      Object.defineProperty(out, '__proto__', {
-        value: member.value,
+    for (const [key, member] of members) {
+      Object.defineProperty(out, key, {
+        value: member,
         writable: true,
         enumerable: true,
         configurable: true,
