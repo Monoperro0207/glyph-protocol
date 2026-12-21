@@ -1,5 +1,14 @@
 # @glyphp/conformance
 
+## 1.0.9
+
+### Patch Changes
+
+- Updated dependencies [ce2b306]
+- Updated dependencies [ce2b306]
+- Updated dependencies [ce2b306]
+  - @glyphp/core@2.1.0
+
 ## 1.0.8
 
 ### Patch Changes

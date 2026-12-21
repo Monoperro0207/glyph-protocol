@@ -1,5 +1,18 @@
 # @glyphp/integration-llamaindex
 
+## 1.1.11
+
+### Patch Changes
+
+- Updated dependencies [ce2b306]
+- Updated dependencies [ce2b306]
+- Updated dependencies [ce2b306]
+- Updated dependencies [ce2b306]
+- Updated dependencies [ce2b306]
+- Updated dependencies [ce2b306]
+  - @glyphp/core@2.1.0
+  - @glyphp/client@2.0.0
+
 ## 1.1.10
 
 ### Patch Changes
