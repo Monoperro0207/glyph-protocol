@@ -48,7 +48,8 @@ const greet = defineGlyph({
   handler: async ({ name }) => ({ greeting: \`Hello, \${name}!\` }),
 })
 
-const server = new GlyphServer({ port: 3100 })
+// Ephemeral key and no auth: prototyping on this machine only.
+const server = new GlyphServer({ port: 3100, hostname: '127.0.0.1' })
 server.register(greet)
 await server.start()
 `
@@ -56,12 +57,7 @@ await server.start()
 // ---- production-server (stable key + auth + rate limit + key registry) ----
 
 const PRODUCTION_SERVER = `import { GlyphServer, defineGlyph } from '@glyphp/server'
-import {
-  buildKeyEntry,
-  buildKeyRegistry,
-  generateKeyPair,
-  StaticKeyRegistry,
-} from '@glyphp/core'
+import { buildKeyEntry, buildKeyRegistry, StaticKeyRegistry } from '@glyphp/core'
 import { z } from 'zod'
 
 // Load the stable keypair from secrets at boot — never generate at runtime.
@@ -118,7 +114,6 @@ await server.start()
 // ---- consumer-agent (client + secure pin store + render layer) ------------
 
 const CONSUMER_AGENT = `import { GlyphClient, FilePinStore, renderEnvelope, dataPreamble } from '@glyphp/client'
-import { verifyReceipt } from '@glyphp/core'
 
 const baseUrl = process.env.GLYPH_SERVER_URL ?? 'http://localhost:3100'
 const authToken = process.env.GLYPH_AUTH_TOKEN
@@ -145,67 +140,114 @@ if (lexicon.length > 0) {
   const card = await client.getCard(tool.name)
   console.log(\`\\nFirst tool: \${tool.name} — review and approve via\\n  glyph approve <card.json>\`)
   // const envelope = await client.call(tool.name, { /* input */ })
-  // console.log(renderEnvelope(envelope, { verify: (e) => verifyReceipt(e.receipt!) }))
+  // secureMode has already checked the receipt against the approved card:
+  // console.log(renderEnvelope(envelope))
 }
 `
 
 // ---- mcp-bridge (Glyph server that re-exports an MCP server) -------------
 
-const MCP_BRIDGE_SERVER = `import { GlyphServer } from '@glyphp/server'
-import { connectMcpServer, mcpToolToGlyph } from '@glyphp/adapter-mcp'
+const MCP_BRIDGE_SERVER = `import { readFile, writeFile } from 'node:fs/promises'
+import {
+  checkToolLock,
+  createToolLock,
+  describeWithheldTool,
+  glyphsFromMcpClient,
+} from '@glyphp/adapter-mcp'
+import { GlyphServer } from '@glyphp/server'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
-// Point this at any MCP server (filesystem, github, custom, …). The bridge
-// pulls the MCP tool list, signs each as a Glyph card and re-exports them.
-const mcp = await connectMcpServer({
-  command: process.env.MCP_COMMAND ?? 'npx',
-  args: (process.env.MCP_ARGS ?? '@modelcontextprotocol/server-filesystem ./workspace').split(' '),
-})
-
-const server = new GlyphServer({ port: Number(process.env.PORT ?? 3100) })
-for (const tool of await mcp.listTools()) {
-  server.register(mcpToolToGlyph(tool, mcp))
+const required = (name: string): string => {
+  const value = process.env[name]
+  if (!value) throw new Error(\`\${name} is required (see the next steps printed by glyph init)\`)
+  return value
 }
-console.log(\`[mcp-bridge] re-exporting \${server.glyphs?.size ?? '?'} MCP tools\`)
+const keyPair = {
+  publicKey: required('GLYPH_PUBLIC_KEY'),
+  privateKey: required('GLYPH_PRIVATE_KEY'),
+}
+const authToken = required('GLYPH_AUTH_TOKEN')
+
+// Point this at any stdio MCP server (filesystem, github, custom, ...).
+const mcp = new Client({ name: 'glyph-mcp-bridge', version: '0.1.0' })
+await mcp.connect(
+  new StdioClientTransport({
+    command: process.env.MCP_COMMAND ?? 'npx',
+    args: (process.env.MCP_ARGS ?? '-y @modelcontextprotocol/server-filesystem .').split(' '),
+  }),
+)
+const offered = await glyphsFromMcpClient(mcp)
+
+// The first run records the tools and stops, so that a person reads them
+// before an agent does. Later runs serve only tools that still match.
+const lockFile = new URL('./glyph.lock.json', import.meta.url)
+const saved = await readFile(lockFile, 'utf8').catch((err) => {
+  if (err.code === 'ENOENT') return undefined
+  throw err
+})
+if (saved === undefined) {
+  await writeFile(lockFile, JSON.stringify(createToolLock(offered), null, 2))
+  console.log(\`Recorded \${offered.length} tools in glyph.lock.json.\`)
+  console.log('Read their descriptions, then start again to serve them.')
+  process.exit(0)
+}
+const { approved, withheld } = checkToolLock(offered, JSON.parse(saved))
+for (const tool of withheld) console.warn('[mcp-bridge] BLOCKED', describeWithheldTool(tool))
+
+const server = new GlyphServer({
+  port: Number(process.env.PORT ?? 3100),
+  hostname: '127.0.0.1',
+  keyPair,
+  auth: { tokens: [authToken] },
+})
+for (const glyph of approved) server.register(glyph)
 await server.start()
+console.log(\`[mcp-bridge] serving \${approved.length} MCP tools\`)
 `
 
 // ---- openapi-wrapper (Glyph server that re-exports an OpenAPI 3.x spec) --
 
-const OPENAPI_WRAPPER_SERVER = `import { GlyphServer } from '@glyphp/server'
-import { openapiToGlyphs } from '@glyphp/adapter-openapi'
-import { readFile } from 'node:fs/promises'
+const OPENAPI_WRAPPER_SERVER = `import { readFile } from 'node:fs/promises'
+import { glyphsFromOpenApi } from '@glyphp/adapter-openapi'
+import { GlyphServer } from '@glyphp/server'
+
+const baseUrl = process.env.UPSTREAM_BASE_URL
+if (!baseUrl) throw new Error('UPSTREAM_BASE_URL is required, e.g. https://api.example.com')
 
 // Drop your OpenAPI 3.x spec at ./openapi.json (or set OPENAPI_PATH).
-const spec = JSON.parse(
-  await readFile(process.env.OPENAPI_PATH ?? './openapi.json', 'utf8')
-)
-const server = new GlyphServer({ port: Number(process.env.PORT ?? 3100) })
-for (const glyph of openapiToGlyphs(spec, { baseUrl: process.env.UPSTREAM_BASE_URL })) {
-  server.register(glyph)
-}
-console.log('[openapi-wrapper] exposing OpenAPI operations as glyphs')
+const spec = JSON.parse(await readFile(process.env.OPENAPI_PATH ?? './openapi.json', 'utf8'))
+
+// No auth here, so it only listens on this machine. Before exposing it, add
+// \`auth\`, a stable \`keyPair\` and \`rateLimit\` (see the production-server profile).
+const server = new GlyphServer({
+  port: Number(process.env.PORT ?? 3100),
+  hostname: '127.0.0.1',
+})
+for (const glyph of glyphsFromOpenApi(spec, { baseUrl })) server.register(glyph)
 await server.start()
+console.log('[openapi-wrapper] exposing OpenAPI operations as glyphs')
 `
 
 // ---- python-client (PyPI glyph-protocol client) ---------------------------
 
 const PYTHON_CLIENT = `import os
-from glyph_protocol import GlyphClient, verify_card
+
+from glyph_protocol import Client, verify_glyph
 
 base_url = os.environ.get("GLYPH_SERVER_URL", "http://localhost:3100")
 auth_token = os.environ.get("GLYPH_AUTH_TOKEN")
 
-client = GlyphClient(base_url, auth_token=auth_token)
-client.connect()
+with Client(base_url, auth_token=auth_token) as client:
+    client.handshake()
+    for entry in client.lexicon():
+        card = client.get_card(entry["name"])
+        status = "signature OK" if verify_glyph(card) else "INVALID SIGNATURE"
+        print(f"- {entry['name']}: {entry['intent']} [{status}]")
 
-for entry in client.get_lexicon():
-    print(f"- {entry['name']}: {entry['intent']}")
-
-# Approve a card before calling it:
-# card = client.get_card("my-tool")
-# verify_card(card)
-# result = client.call("my-tool", {"...": "..."})
-# print(result)
+    # Review a card before calling its tool:
+    # result = client.call("my-tool", {"...": "..."})
+    # print(result["payload"])
 `
 
 const PYTHON_REQUIREMENTS = `glyph-protocol>=1.0.0,<2.0.0
@@ -290,6 +332,7 @@ const PROFILES: Record<
       dependencies: {
         '@glyphp/server': 'latest',
         '@glyphp/adapter-mcp': 'latest',
+        '@modelcontextprotocol/sdk': '^1.32.3',
       },
       devDependencies: { tsx: '^4.11.0' },
     },
@@ -321,13 +364,20 @@ const PROFILES: Record<
   },
 }
 
+/** How to obtain the three secrets the server profiles refuse to start without. */
+const KEY_STEPS = [
+  '  glyph keys init --file keys.json   # prints publicKey and privateKey',
+  '  export GLYPH_PUBLIC_KEY=<publicKey> GLYPH_PRIVATE_KEY=<privateKey>',
+  '  export GLYPH_AUTH_TOKEN=<any long random secret>',
+]
+
 /** Scaffolds a Glyph project into `dir` using the chosen profile. */
 export async function runInit(
   dir: string,
   options: { profile?: InitProfile } = {},
 ): Promise<string> {
   // Production-server is the default since v1.0 so a fresh scaffold uses
-  // stable keys, auth, rate limiting and a pin store out of the box. Pass
+  // stable keys, auth and rate limiting out of the box. Pass
   // `--profile local-dev` to opt into the ephemeral-key prototype scaffold.
   const profile = options.profile ?? 'production-server'
   const cfg = PROFILES[profile]
@@ -360,12 +410,7 @@ export async function runInit(
 
   const nextSteps =
     profile === 'production-server'
-      ? [
-          `  cd ${dir}`,
-          '  pnpm install',
-          '  # Set GLYPH_PUBLIC_KEY, GLYPH_PRIVATE_KEY, GLYPH_AUTH_TOKEN in your env',
-          '  pnpm start',
-        ]
+      ? [`  cd ${dir}`, '  pnpm install', ...KEY_STEPS, '  pnpm start']
       : profile === 'agent-ts' || profile === 'consumer-agent'
         ? [
             `  cd ${dir}`,
@@ -378,7 +423,9 @@ export async function runInit(
               `  cd ${dir}`,
               '  pnpm install',
               '  # Point MCP_COMMAND/MCP_ARGS at the MCP server you want to re-export',
-              '  pnpm start',
+              ...KEY_STEPS,
+              '  pnpm start   # first run records the tools for you to review',
+              '  pnpm start   # then serves them',
             ]
           : profile === 'openapi-wrapper'
             ? [
@@ -411,7 +458,7 @@ const PROMPT_CHOICES: Array<{ key: string; profile: InitProfile; label: string }
   {
     key: '1',
     profile: 'production-server',
-    label: 'production-server  (recommended — stable key, auth, rate limit, pin store)',
+    label: 'production-server  (recommended — stable key, auth, rate limit)',
   },
   {
     key: '2',

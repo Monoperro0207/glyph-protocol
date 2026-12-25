@@ -54,7 +54,10 @@ export interface SigstoreBundleVerifierOptions {
    */
   thresholds?: { tlog?: number; ctlog?: number; timestamp?: number }
   /**
-   * RFC-0008 §3.2 subject-digest binding. When set, the attestation's subject
+   * RFC-0008 §3.2 subject-digest binding, required for a `trusted` verdict.
+   * Without it the bundle proves only that a trusted signer signed something,
+   * so the result is `valid` but not `trusted`, and `requireAttestation` stays
+   * closed. The attestation's subject
    * digest (the in-toto statement's `subject[0].digest.sha256`) MUST equal this
    * value — the digest of the artifact that actually serves the handler. A
    * bundle lifted from another artifact fails closed.
@@ -126,7 +129,7 @@ export class SigstoreBundleVerifier implements AttestationVerifier {
     if (bundle.content?.$case === 'dsseEnvelope') {
       subjectDigest = extractSubjectDigest(Buffer.from(bundle.content.dsseEnvelope.payload))
     }
-    if (this.expectedSubjectDigest) {
+    if (this.expectedSubjectDigest !== undefined) {
       if (!subjectDigest) {
         return {
           valid: false,
@@ -143,10 +146,12 @@ export class SigstoreBundleVerifier implements AttestationVerifier {
       }
     }
 
-    // Real chain passed → trusted:true, the verdict that opens the gate.
+    // Real chain AND the subject is the expected artifact → trusted:true, the
+    // verdict that opens the gate. A genuine bundle for some other artifact
+    // must not, and without an expected digest the two look the same.
     return {
       valid: true,
-      trusted: true,
+      trusted: this.expectedSubjectDigest !== undefined,
       type: this.type,
       details: {
         identity: signer.identity?.subjectAlternativeName,

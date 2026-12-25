@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -126,7 +126,7 @@ test('init mcp-bridge profile scaffolds an MCP-aware server', async () => {
     const { readFile } = await import('node:fs/promises')
     const server = await readFile(join(target, 'server.ts'), 'utf8')
     assert.match(server, /adapter-mcp/)
-    assert.match(server, /connectMcpServer/)
+    assert.match(server, /checkToolLock/)
   })
 })
 
@@ -137,7 +137,7 @@ test('init openapi-wrapper profile scaffolds an OpenAPI-aware server', async () 
     const { readFile } = await import('node:fs/promises')
     const server = await readFile(join(target, 'server.ts'), 'utf8')
     assert.match(server, /adapter-openapi/)
-    assert.match(server, /openapiToGlyphs/)
+    assert.match(server, /glyphsFromOpenApi/)
   })
 })
 
@@ -198,4 +198,49 @@ test('formatOverview renders the lexicon', () => {
 test('formatCard reports the signature status', async () => {
   const out = formatCard(await fetchCard())
   assert.match(out, /signature:\s+OK/)
+})
+
+test('every scaffold imports only names its packages export', async () => {
+  // A scaffold is code inside a string: nothing type-checks it, and two of them
+  // once shipped importing functions that never existed.
+  const modules: Record<string, Record<string, unknown>> = {
+    '@glyphp/adapter-mcp': await import('../../adapters/mcp/src/index.js'),
+    '@glyphp/adapter-openapi': await import('../../adapters/openapi/src/index.js'),
+    '@glyphp/client': await import('@glyphp/client'),
+    '@glyphp/core': await import('@glyphp/core'),
+    '@glyphp/server': await import('@glyphp/server'),
+  }
+  const profiles = [
+    'local-dev',
+    'production-server',
+    'agent-ts',
+    'mcp-bridge',
+    'openapi-wrapper',
+  ] as const
+  await withTempDir(async (dir) => {
+    for (const profile of profiles) {
+      const target = join(dir, profile)
+      await runInit(target, { profile })
+      const entry = profile === 'agent-ts' ? 'agent.ts' : 'server.ts'
+      const source = await readFile(join(target, entry), 'utf8')
+      const pkg = JSON.parse(await readFile(join(target, 'package.json'), 'utf8'))
+      const imports = [...source.matchAll(/import \{([^}]+)\} from '([^']+)'/g)]
+      assert.ok(imports.length > 0, profile)
+      for (const [, names, from] of imports) {
+        if (from!.startsWith('node:')) continue
+        const packageName = from!.startsWith('@')
+          ? from!.split('/').slice(0, 2).join('/')
+          : from!.split('/')[0]!
+        assert.ok(pkg.dependencies[packageName], `${profile} does not depend on ${packageName}`)
+        const module = modules[from!]
+        if (!module) continue
+        for (const name of names!
+          .split(',')
+          .map((n) => n.trim())
+          .filter(Boolean)) {
+          assert.ok(name in module, `${profile}: ${from} does not export ${name}`)
+        }
+      }
+    }
+  })
 })

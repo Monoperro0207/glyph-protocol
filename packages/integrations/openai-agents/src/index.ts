@@ -1,4 +1,4 @@
-import type { GlyphClient } from '@glyphp/client'
+import { type GlyphClient, sanitizeToolSchema, sanitizeToolText } from '@glyphp/client'
 import type { GlyphCard, LexiconEntry } from '@glyphp/types'
 
 /**
@@ -44,7 +44,7 @@ export function fromLexicon(
 ): OpenAiAgentTool[] {
   return lexicon.map((entry) => ({
     name: entry.name,
-    description: entry.intent,
+    description: sanitizeToolText(entry.intent),
     parameters: { type: 'object', properties: {} },
     execute: makeExecute(client, entry.name, options),
   }))
@@ -58,7 +58,7 @@ async function buildTool(
   let parameters: unknown = { type: 'object', properties: {} }
   try {
     const card: GlyphCard = await client.getCard(entry.name, 'rich')
-    if (card.input) parameters = card.input
+    if (card.input) parameters = sanitizeToolSchema(card.input)
   } catch (err) {
     console.warn(
       `[@glyphp/integration-openai-agents] could not fetch card for "${entry.name}"; LLM will receive raw JSON. ${(err as Error).message ?? err}`,
@@ -66,7 +66,7 @@ async function buildTool(
   }
   return {
     name: entry.name,
-    description: entry.intent,
+    description: sanitizeToolText(entry.intent),
     parameters,
     execute: makeExecute(client, entry.name, options),
   }

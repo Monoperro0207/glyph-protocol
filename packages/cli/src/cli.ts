@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createRequire } from 'node:module'
 import { runAuditList } from './commands/audit.js'
 import { runDiffCard } from './commands/diff.js'
 import { ALL_CLIENT_IDS } from './commands/import-mcp/clients/index.js'
@@ -16,8 +17,12 @@ const HELP = `glyph — Glyph Protocol CLI
 
 usage:
   glyph inspect <url> [glyph]    show a server's lexicon, or one glyph card
+                                 flags: --token <bearer-token>
   glyph verify <file|url>        verify a glyph card's signature and content hash
-  glyph diff-card <old> <new>    classify how two glyph cards differ
+  glyph diff-card <old> <new>    classify how two glyph cards differ; exits 1 on a
+                                 breaking change
+                                 flags: --strict (exit 1 on any change, including
+                                        rewritten descriptions)
   glyph pins list                list every pinned tool and its status
   glyph approve <card>           approve a card after review (writes a pin and
                                  drops the tool's parked update from the queue)
@@ -39,7 +44,9 @@ usage:
   glyph import mcp               auto-map MCP servers from a client config or manual target
                                  flags: --from <claude-desktop|cursor|codex|openclaw|hermes-agent>,
                                         --pick, --command <stdio>, --url <http>, --bearer-token,
-                                        --output <dir>, --port-base <n>, --timeout-ms <n>, --dry-run
+                                        --output <dir>, --port-base <n>, --timeout-ms <n>, --dry-run,
+                                        --approve-changes (accept tools that differ from the
+                                        ones approved in an earlier import)
                                  (interactive when no --from / --command / --url is passed)
   glyph keys init                generate the first keypair + registry
                                  flags: --file <path> (defaults to keys.json),
@@ -50,6 +57,7 @@ usage:
                                  revoke a key (cannot be the active one)
                                  flags: --active-private-key <hex>, --reason <text>
   glyph keys list                show the registry contents
+  glyph --version
   glyph --help
 
 Pins are stored at ~/.glyph/pins.json and parked updates at
@@ -90,8 +98,9 @@ function parseFlags(
 try {
   switch (command) {
     case 'inspect': {
-      if (!args[0]) fail('inspect requires a server URL')
-      print(await runInspect(args[0], args[1]))
+      const { rest, flags } = parseFlags(args, ['token'])
+      if (!rest[0]) fail('inspect requires a server URL')
+      print(await runInspect(rest[0]!, rest[1], flags.token as string | undefined))
       break
     }
     case 'verify': {
@@ -102,10 +111,13 @@ try {
       break
     }
     case 'diff-card': {
-      if (!args[0] || !args[1]) {
+      const { rest, flags } = parseFlags(args)
+      if (!rest[0] || !rest[1]) {
         fail('diff-card requires two card sources (file or URL)')
       }
-      const { ok, report } = await runDiffCard(args[0], args[1])
+      const { ok, report } = await runDiffCard(rest[0]!, rest[1]!, {
+        strict: Boolean(flags.strict),
+      })
       print(report)
       process.exit(ok ? 0 : 1)
       break
@@ -235,12 +247,14 @@ try {
           portBase,
           dryRun: Boolean(flags['dry-run']),
           timeoutMs,
+          approveChanges: Boolean(flags['approve-changes']),
         },
       })
       if (!flags['dry-run']) {
         console.log(
           `\n[glyph] done — ${result.imported.length} imported, ${result.skipped.length} skipped.`,
         )
+        if (result.imported.length === 0) process.exit(1)
       }
       break
     }
@@ -297,6 +311,10 @@ try {
       fail('keys <init|rotate|revoke|list>')
       break
     }
+    case '--version':
+    case '-v':
+      console.log(createRequire(import.meta.url)('../package.json').version)
+      break
     case '--help':
     case '-h':
     case undefined:

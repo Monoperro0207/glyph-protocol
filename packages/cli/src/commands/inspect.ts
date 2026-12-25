@@ -4,8 +4,12 @@ import type { GlyphCard, HandshakeResponse } from '@glyphp/types'
 import { safeText } from '../terminal-safe.js'
 
 /** Connects to a Glyph server and renders its lexicon, or one glyph card. */
-export async function runInspect(url: string, glyphName?: string): Promise<string> {
-  const client = new GlyphClient({ baseUrl: url })
+export async function runInspect(
+  url: string,
+  glyphName?: string,
+  authToken?: string,
+): Promise<string> {
+  const client = new GlyphClient({ baseUrl: url, authToken })
   if (glyphName) {
     const card = await client.getCard(glyphName, 'rich')
     return formatCard(card)

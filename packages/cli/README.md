@@ -3,7 +3,8 @@
 The command-line tool for the [Glyph Protocol](../../spec/protocol.md).
 
 ```bash
-npm install -g @glyphp/cli
+npm install -g @glyphp/cli   # provides `glyph`
+npx @glyphp/cli --help       # or run it without installing
 ```
 
 ## Commands
@@ -16,6 +17,7 @@ that card in full, including whether its signature verifies.
 ```bash
 glyph inspect http://localhost:3100
 glyph inspect http://localhost:3100 greet
+glyph inspect http://localhost:3100 --token "$GLYPH_AUTH_TOKEN"
 ```
 
 ### `glyph verify <file|url>`
@@ -35,4 +37,16 @@ glyph, plus `package.json`, `tsconfig.json`, and `.gitignore`.
 
 ```bash
 glyph init my-server
+```
+
+### `glyph import mcp`
+
+Generate a Glyph bridge for each MCP server in a client config, or for one given
+with `--command`. The bridge serves only the tools recorded in its
+`glyph.lock.json`; re-importing a server whose tools changed is refused until you
+pass `--approve-changes`. Exits `1` when nothing was imported.
+
+```bash
+glyph import mcp --from cursor
+glyph import mcp --command "npx -y @modelcontextprotocol/server-everything"
 ```

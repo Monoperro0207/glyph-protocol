@@ -17,7 +17,7 @@ await client.connect(new StdioClientTransport({ command: 'my-mcp-server' }))
 
 const glyphs = await glyphsFromMcpClient(client)
 
-const server = new GlyphServer({ port: 3100 })
+const server = new GlyphServer({ port: 3100, hostname: '127.0.0.1' })
 for (const glyph of glyphs) server.register(glyph)
 await server.start()
 ```
@@ -51,8 +51,30 @@ the card `input`, and the handler proxies the call through `callTool`.
 **Annotations are advisory, not authority.** A malicious MCP server can claim
 `readOnlyHint: true` on a destructive tool. The adapter therefore also inspects
 the tool **name**: if it contains a dangerous word (`delete`, `write`,
-`destroy`, `drop`, `exec`, `update`, …) the glyph is forced to `riskTier:
-danger` and `requiresConfirmation`, overriding a benign annotation.
+`destroy`, `drop`, `execute`, `send`, `transfer`, …) the glyph is forced to
+`riskTier: danger` and `requiresConfirmation`, overriding a benign annotation.
+An ambiguous word (`run`, `create`, `set`, …) keeps `readOnlyHint` from making it
+`safe`. This is a word list, not an analysis: review the result.
+
+## Blocking tools that change after approval
+
+Signing whatever the MCP server returns would give a poisoned description a valid
+signature. Record what a person reviewed, and serve only that:
+
+```typescript
+import { checkToolLock, createToolLock, describeWithheldTool } from '@glyphp/adapter-mcp'
+
+// Once, after review; store it as JSON.
+const lock = createToolLock(glyphs)
+
+// On every start.
+const { approved, withheld } = checkToolLock(glyphs, lock)
+for (const tool of withheld) console.warn(describeWithheldTool(tool))
+for (const glyph of approved) server.register(glyph)
+```
+
+`glyph import mcp` generates this for you. The lock covers definitions, not the
+server's code.
 
 ## Hardening an untrusted server
 

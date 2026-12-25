@@ -8,7 +8,7 @@
 
 > **Signed, content-addressed tool contracts for AI agents.**
 >
-> Every tool publishes a **glyph** — a self-describing, cryptographically signed card that carries not just the schema but also intent, cost, risk, and reversibility. Agents discover glyphs, verify their signatures, and execute tools with audit-grade receipts. No blind function calling. No trust-without-verify.
+> Every tool publishes a **glyph** — a self-describing, cryptographically signed card that carries not just the schema but also intent, cost, risk, and reversibility. Agents discover glyphs, verify their signatures, and execute tools with audit-grade receipts. With approved cards pinned (`GlyphClient.production`), a tool that changed since you approved it does not run.
 
 [![wire protocol](https://img.shields.io/badge/wire%20protocol-1.0%20stable-2ea44f)](spec/protocol.md)
 [![npm core](https://img.shields.io/npm/v/@glyphp/core?label=%40glyphp%2Fcore)](https://www.npmjs.com/package/@glyphp/core)
@@ -97,13 +97,17 @@ pnpm verify         # typecheck + test + build + smoke + conformance
 ### Scaffold a new project
 
 The `glyph init` CLI scaffolds with the `production-server` profile by
-default — stable key pair, bearer-token auth, rate limiting and a pin
-store baked in. That's the recommended starting point for anything you
-plan to deploy:
+default — stable key pair, bearer-token auth and rate limiting. That's the
+recommended starting point for anything you plan to deploy (Node 20 or later):
 
 ```bash
-pnpm exec glyph init my-server
-cd my-server && pnpm install && pnpm start
+npm install -g @glyphp/cli
+glyph init my-server --profile production-server
+cd my-server && npm install
+glyph keys init --file keys.json   # prints publicKey and privateKey
+export GLYPH_PUBLIC_KEY=<publicKey> GLYPH_PRIVATE_KEY=<privateKey>
+export GLYPH_AUTH_TOKEN=<any long random secret>
+npm start
 ```
 
 For a 2-minute tour with no setup (ephemeral key, no auth — prototyping
@@ -123,19 +127,35 @@ exercises the Python and Go SDKs against the canonical test vectors in
 
 If you already have MCP servers configured in Claude Desktop, Cursor, or
 Codex, `glyph import mcp` reads that config, connects to each server,
-and generates a Glyph bridge project per MCP — signed cards, cost/risk
-inferred from MCP annotations, confirmation gate already wired:
+and generates a Glyph bridge project per MCP — signed cards, and cost/risk
+inferred from tool names and MCP annotations:
 
 ```bash
-pnpm exec glyph import mcp                       # interactive picker
-pnpm exec glyph import mcp --from claude-desktop # all MCPs in your Claude Desktop config
-pnpm exec glyph import mcp --command "npx -y @modelcontextprotocol/server-everything"
+glyph import mcp                       # interactive picker
+glyph import mcp --from claude-desktop # all MCPs in your Claude Desktop config
+glyph import mcp --command "npx -y @modelcontextprotocol/server-everything"
 ```
 
 Output: `glyph-imports/<name>/server.ts` per MCP plus a markdown
 `IMPORT_REPORT.md` listing what was imported, what was skipped (with
 the exact reason — missing env var, timeout, etc.), and which cards the
-heuristic tagged as `caution`/`danger` for review. See
+heuristic tagged as `caution`/`danger` for review, and every tool description.
+
+Each bridge records the tools you imported in `glyph.lock.json`. If the MCP
+server later adds a tool, or changes a description, schema or risk, the bridge
+blocks that tool until you re-import with `--approve-changes`. It listens on
+this machine only and requires its own access token. What it does **not** do:
+
+- Your MCP client keeps using the original server until you point it at the
+  bridge, and connecting one over MCP still takes a small script
+  ([`@glyphp/adapter-mcp-server`](packages/adapters/mcp-server)), which refuses
+  tools that need confirmation.
+- A server whose code changes behind an identical definition is not detected,
+  and a tool that was malicious at import is approved as it was: read the
+  descriptions in the report.
+- Only stdio servers are imported; remote (HTTP) ones are listed as skipped.
+
+See
 [`spec/rfcs/RFC-0004-import-clients.md`](spec/rfcs/RFC-0004-import-clients.md)
 for which client adapters are stable today vs. pending verification.
 
@@ -212,6 +232,11 @@ await client.call('book-flight', input, {
 A call to a `requiresConfirmation` glyph without a valid token gets `403`.
 Tokens are single-use and expire after 5 minutes.
 
+The gate proves a two-step call, not that a person approved it: `/prepare` gives
+the token to any caller with access to the server, including an agent. For human
+approval, put the decision somewhere the agent cannot act, such as the
+`onConfirmation` hook of the framework integrations.
+
 ### Audit receipts
 
 Every successful call produces a **signed `CallReceipt`** — a tamper-evident
@@ -225,7 +250,11 @@ const server = new GlyphServer({
 })
 ```
 
-Anyone can verify a receipt with `verifyReceipt()` from `@glyphp/core`. See
+`verifyReceipt()` from `@glyphp/core` checks a receipt's own signature. To check
+that a result belongs to a tool and key you approved, use `verifyEnvelope()` from
+`@glyphp/client`, or `GlyphClient.production()`, which does it on every call. A
+plain `new GlyphClient()` has no approved key to compare with: it rejects a
+payload altered after signing, but does not authenticate the server. See
 [`spec/trust.md`](spec/trust.md) for what the signatures do and do not prove.
 
 ### Signing backends
@@ -265,6 +294,8 @@ Before exposing a Glyph server beyond local development:
 - [ ] Pass a **stable `keyPair`** — an ephemeral key invalidates every issued
       card and receipt on restart.
 - [ ] Run behind **TLS**; never serve the protocol in clear text.
+- [ ] Set **`hostname: '127.0.0.1'`** if only this machine should reach it. By
+      default the server listens on every network interface.
 - [ ] Enable **`auth`** and give the client a matching `authToken`.
 - [ ] Set **`rateLimit`** — and rate-limit at the edge too behind a load balancer.
 - [ ] Set `cost.requiresConfirmation: true` on every irreversible or high-risk
@@ -298,15 +329,14 @@ random boundary nonce that untrusted content cannot predict, so a payload
 cannot forge the closing marker and "break out" of the data channel.
 
 ```typescript
-import { GlyphClient, renderEnvelope, dataPreamble } from '@glyphp/client'
-import { verifyReceipt } from '@glyphp/core'
+import { dataPreamble, renderEnvelope, verifyEnvelope } from '@glyphp/client'
 
 const envelope = await client.call('search', { q: 'glyph protocol' })
 
 // Emit dataPreamble().content ONCE, as a trusted system message.
 // Then hand the model the rendered block as the tool result:
 const block = renderEnvelope(envelope, {
-  verify: (e) => verifyReceipt(e.receipt!), // refuse to render unverified data
+  verify: (e) => verifyEnvelope(e, approvedCard), // the card you pinned after review
 })
 ```
 
@@ -367,7 +397,8 @@ differ — `breaking` (cost/risk, schemas, provider, key) vs `review` (intent,
 tags, examples). By default `call()` refuses a descriptive-only change too;
 `autoApproveReviewChanges: true` is the opt-in to re-pin those without a human.
 The CLI wraps it: `glyph diff-card <old> <new>` exits
-non-zero on a breaking change, so CI can gate un-reviewed updates.
+non-zero on a breaking change; with `--strict`, on any change, including a
+rewritten description, which the model reads and can carry instructions.
 
 **Operating from the CLI.** Day-2 ops happen with `glyph`:
 

@@ -28,6 +28,7 @@
       }
     },
     "bin": {
+      "cli": "./dist/cli.js",
       "glyph": "./dist/cli.js",
       "glyphp": "./dist/glyphp.js"
     }

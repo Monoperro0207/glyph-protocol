@@ -45,6 +45,11 @@ export interface ImportOptions {
   dryRun: boolean
   /** Per-MCP timeout for connect + listTools (ms). Default 10_000. */
   timeoutMs: number
+  /**
+   * Re-importing into an existing bridge normally refuses when the server's
+   * tools differ from the approved ones. Set after reviewing the differences.
+   */
+  approveChanges?: boolean
 }
 
 export interface ImportedServer {
@@ -57,6 +62,8 @@ export interface ImportedServer {
 
 export interface ImportedCard {
   name: string
+  /** The server's own description: what the model will read. */
+  intent?: string
   riskTier: 'safe' | 'caution' | 'danger'
   requiresConfirmation: boolean
 }

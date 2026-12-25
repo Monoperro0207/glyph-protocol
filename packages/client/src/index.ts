@@ -4,7 +4,6 @@ import {
   AttestationVerifierRegistry,
   canonicalHash,
   computeGlyphId,
-  verifyReceipt as coreVerifyReceipt,
   diffCards,
   verifyGlyph,
   verifyManifest,
@@ -32,6 +31,7 @@ import type { PinStore } from './pins.js'
 import type { AuditDecision, AutoPromotionPolicy } from './promotion-policy.js'
 import { evaluatePromotion, riskTierRank } from './promotion-policy.js'
 import { ProviderTrustResolver } from './trust.js'
+import { receiptMatchesEnvelope, verifyEnvelope } from './verify-envelope.js'
 
 export type { CardDiff, Pin, UpdateManifest } from '@glyphp/types'
 export { SigstoreVerifier, SlsaVerifier } from './attestation.js'
@@ -47,7 +47,27 @@ export type { AuditDecision, AutoPromotionPolicy } from './promotion-policy.js'
 export { evaluatePromotion } from './promotion-policy.js'
 export type { RenderOptions } from './render.js'
 export { dataPreamble, renderEnvelope } from './render.js'
+export { sanitizeToolSchema, sanitizeToolText } from './tool-text.js'
 export { ProviderTrustResolver } from './trust.js'
+export { verifyEnvelope } from './verify-envelope.js'
+
+/**
+ * Thrown when the server answers a request with an error status. `code` is the
+ * protocol error code (`CONFIRMATION_REQUIRED`, `VALIDATION_FAILED`, ...) when
+ * the response carried one, so callers can branch on it instead of on text.
+ */
+export class GlyphRequestError extends Error {
+  readonly status: number
+  readonly code?: string
+  readonly details?: unknown
+  constructor(message: string, status: number, code?: string, details?: unknown) {
+    super(message)
+    this.name = 'GlyphRequestError'
+    this.status = status
+    this.code = code
+    this.details = details
+  }
+}
 
 /** Thrown when a signed artifact (a card or a manifest) fails verification. */
 export class GlyphVerificationError extends Error {
@@ -280,8 +300,11 @@ export class GlyphClient {
     /**
      * When secureMode is active, receipts included in call responses are
      * verified against the pinned card's key and content before the payload
-     * is returned to the caller. Defaults to `true` in secureMode. Set to
-     * `false` to opt out (e.g. for servers that don't sign receipts yet).
+     * is returned to the caller, and a missing receipt is an error. Outside
+     * secureMode there is no approved key to compare with: a receipt that is
+     * present must be consistent with the payload and the call, and a missing
+     * one is accepted. Defaults to `true`. Set to `false` to opt out (e.g. for
+     * servers that don't sign receipts yet).
      */
     verifyReceipts?: boolean
     /**
@@ -487,6 +510,14 @@ export class GlyphClient {
       const pin = await this.pins.get(name)
       if (!pin) throw new GlyphVerificationError(`Receipt for "${name}"`)
       this.verifyReceipt(envelope, pin.card, callId)
+    } else if (this.verifyReceipts && envelope.receipt) {
+      // Without a pin there is no approved key to hold the receipt to, so this
+      // proves only that the receipt describes this payload and this call. It
+      // catches a payload altered after signing; it does not authenticate the
+      // server, and a stripped receipt goes unnoticed. That needs secureMode.
+      if (!receiptMatchesEnvelope(envelope, callId)) {
+        throw new GlyphVerificationError(`Receipt for "${name}"`)
+      }
     }
     return envelope as SealedEnvelope & { payload: T }
   }
@@ -670,48 +701,7 @@ export class GlyphClient {
    * not explicitly disabled. Throws GlyphVerificationError on any mismatch.
    */
   private verifyReceipt(envelope: SealedEnvelope, card: GlyphCard, callId: string): void {
-    const receipt = envelope.receipt as CallReceipt | undefined
-    // A missing receipt fails closed: every successful call produces one
-    // (protocol §8.2), so its absence means a non-signing server or a receipt
-    // stripped in transit — and with it, any binding between the payload and
-    // the pinned card. `verifyReceipts: false` is the explicit opt-out.
-    if (!receipt) {
-      throw new GlyphVerificationError(`Receipt for "${card.name}"`)
-    }
-
-    // (a) The receipt must be signed by the pinned key, not some other key.
-    if (receipt.serverPublicKey !== card.publicKey) {
-      throw new GlyphVerificationError(`Receipt for "${card.name}"`)
-    }
-
-    // (b) Signature integrity — reuses core's ed25519 verification.
-    if (!coreVerifyReceipt(receipt)) {
-      throw new GlyphVerificationError(`Receipt for "${card.name}"`)
-    }
-
-    // (c) The receipt must attest to the card we approved.
-    if (receipt.glyphId !== card.id) {
-      throw new GlyphVerificationError(`Receipt for "${card.name}"`)
-    }
-
-    // (d) outputHash must match the actual payload we received.
-    const actualOutputHash = canonicalHash(envelope.payload)
-    if (actualOutputHash !== receipt.outputHash) {
-      throw new GlyphVerificationError(`Receipt for "${card.name}"`)
-    }
-
-    // (e) inspectionHash must match the actual inspection in the envelope.
-    const actualInspectionHash = canonicalHash(envelope.inspection ?? {})
-    if (actualInspectionHash !== receipt.inspectionHash) {
-      throw new GlyphVerificationError(`Receipt for "${card.name}"`)
-    }
-
-    // (f) The receipt must answer THIS call, not an earlier one. The server
-    // echoes the callId we sent as `clientCallId` (RFC-0005); a 0.2 receipt
-    // carries it as `callId` instead. Without this, a genuine envelope
-    // recorded from a previous call of the same tool passes (a)-(e) and can
-    // be replayed in place of the real response.
-    if ((receipt.clientCallId ?? receipt.callId) !== callId) {
+    if (!verifyEnvelope(envelope, card, { callId })) {
       throw new GlyphVerificationError(`Receipt for "${card.name}"`)
     }
   }
@@ -1166,9 +1156,27 @@ export class GlyphClient {
     )
     if (!res.ok) {
       const text = await res.text()
-      throw new Error(`POST ${path} failed: ${res.status} — ${text}`)
+      const error = parseGlyphError(text)
+      throw new GlyphRequestError(
+        `POST ${path} failed: ${res.status} — ${text}`,
+        res.status,
+        error?.code,
+        error?.details,
+      )
     }
     return res.json() as Promise<T>
+  }
+}
+
+/** Reads the protocol error out of a response body, if it is one. */
+function parseGlyphError(body: string): { code: string; details?: unknown } | undefined {
+  try {
+    const error = (JSON.parse(body) as { error?: { code?: unknown; details?: unknown } }).error
+    return typeof error?.code === 'string'
+      ? { code: error.code, details: error.details }
+      : undefined
+  } catch {
+    return undefined
   }
 }
 

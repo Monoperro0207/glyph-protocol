@@ -191,6 +191,24 @@ test('emitServerProject writes server.ts, package.json, .env.example and README'
   }
 })
 
+test('emitServerProject puts an untrusted server name into code only as a string literal', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'glyph-import-name-'))
+  try {
+    const name = "x'); process.exit(1); ('\u2028process.exit(1)"
+    const config = {
+      name,
+      source: 'manual' as const,
+      transport: { kind: 'stdio' as const, command: 'x' },
+    }
+    await emitServerProject(config, [fakeGlyph('list', 'safe')], 3100, tmp)
+    const serverTs = await readFile(join(tmp, 'server.ts'), 'utf8')
+    const outsideStrings = serverTs.replace(/"(?:[^"\\]|\\.)*"/g, '""')
+    assert.doesNotMatch(outsideStrings, /process\.exit/)
+  } finally {
+    await rm(tmp, { recursive: true, force: true })
+  }
+})
+
 test('emitReport summarises imported + skipped + cards-to-review', async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'glyph-report-test-'))
   try {
