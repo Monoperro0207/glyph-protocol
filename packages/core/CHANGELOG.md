@@ -1,5 +1,11 @@
 # @glyphp/core
 
+## 2.1.2
+
+### Patch Changes
+
+- 4a99563: `compileJsonSchema` accepts schemas that declare JSON Schema draft-07. One such output schema made `glyph import mcp` skip the whole MCP server.
+
 ## 2.1.1
 
 ### Patch Changes

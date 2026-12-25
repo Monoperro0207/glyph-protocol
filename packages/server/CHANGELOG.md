@@ -1,5 +1,17 @@
 # @glyphp/server
 
+## 1.5.0
+
+### Minor Changes
+
+- 4a99563: Hidden characters are now removed from handler error messages, tool descriptions and schema annotations before they reach a model, not only from results. Cards keep their original text, so ids and approvals do not change.
+- 4a99563: `GlyphServer` accepts `hostname`; pass `'127.0.0.1'` for a server only this machine should reach. It warns when it listens beyond this machine without `auth`. Browser POST requests that are not `application/json` are refused, because a web page can send those without a CORS preflight.
+
+### Patch Changes
+
+- Updated dependencies [4a99563]
+  - @glyphp/core@2.1.2
+
 ## 1.4.5
 
 ### Patch Changes
