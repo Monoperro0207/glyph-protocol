@@ -1,5 +1,16 @@
 # @glyphp/attestation-sigstore
 
+## 2.0.0
+
+### Major Changes
+
+- 4a99563: `SigstoreBundleVerifier` returns `trusted: false` unless `expectedSubjectDigest` is set, as RFC-0008 §3.2 requires. Before, a genuine bundle for an unrelated artifact opened the `requireAttestation` gate. **Breaking:** set `expectedSubjectDigest` to the digest of the artifact that serves the tool.
+
+### Patch Changes
+
+- Updated dependencies [4a99563]
+  - @glyphp/core@2.1.2
+
 ## 1.0.2
 
 ### Patch Changes

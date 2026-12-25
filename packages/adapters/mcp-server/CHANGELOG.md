@@ -1,5 +1,17 @@
 # @glyphp/adapter-mcp-server
 
+## 1.1.0
+
+### Minor Changes
+
+- 4a99563: Hidden characters are now removed from handler error messages, tool descriptions and schema annotations before they reach a model, not only from results. Cards keep their original text, so ids and approvals do not change.
+
+### Patch Changes
+
+- Updated dependencies [4a99563]
+- Updated dependencies [4a99563]
+  - @glyphp/client@2.1.0
+
 ## 1.0.12
 
 ### Patch Changes

@@ -1,5 +1,15 @@
 # @glyphp/adapter-openapi
 
+## 3.1.7
+
+### Patch Changes
+
+- Updated dependencies [4a99563]
+- Updated dependencies [4a99563]
+- Updated dependencies [4a99563]
+  - @glyphp/core@2.1.2
+  - @glyphp/server@1.5.0
+
 ## 3.1.6
 
 ### Patch Changes
