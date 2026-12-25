@@ -141,7 +141,9 @@ boundary it cannot cross — see §6 "Out of scope".
   benign but whose handler exfiltrates data. Mitigation: the consumer
   has the signed card before any call; the call returns through the
   inert-data layer; if `output` matches schema but smuggles instructions,
-  `sanitize()` neutralises them and the inspection report flags it.
+  `sanitize()` removes hidden characters and the inspection report flags it.
+  Instructions in visible text pass through; delimiting them with
+  `renderEnvelope()` lowers the risk but does not remove it.
 - **Key compromise.** Provider's active key leaks. Mitigation: rotate
   via key registry; mark the old key `revokedAt`; consumers refuse
   cards/receipts signed by it with `KEY_REVOKED`. Damage is bounded by

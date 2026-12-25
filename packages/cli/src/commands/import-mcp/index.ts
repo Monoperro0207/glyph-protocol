@@ -4,7 +4,7 @@ import { stdin, stdout } from 'node:process'
 import { createInterface } from 'node:readline/promises'
 import { safeText } from '../../terminal-safe.js'
 import { ADAPTERS, ALL_CLIENT_IDS } from './clients/index.js'
-import { emitServerProject, emitTopLevelIndex } from './emitter.js'
+import { checkExistingLock, emitServerProject, emitTopLevelIndex } from './emitter.js'
 import { importOneServer } from './importer.js'
 import { type ManualOptions, manualConfig } from './manual.js'
 import { emitReport } from './report.js'
@@ -58,6 +58,7 @@ export async function runImportMcp(input: RunImportMcpInput): Promise<ImportResu
     try {
       const glyphs = await importOneServer(config, input.options.timeoutMs)
       const outDir = join(input.options.output, safeDirName(config.name))
+      if (!input.options.approveChanges) await checkExistingLock(outDir, glyphs)
       const result = await emitServerProject(config, glyphs, port, outDir)
       imported.push(result)
       port++

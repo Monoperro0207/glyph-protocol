@@ -1,5 +1,6 @@
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { safeText } from '../../terminal-safe.js'
 import type { ImportResult } from './types.js'
 
 /**
@@ -50,7 +51,28 @@ export async function emitReport(outDir: string, result: ImportResult): Promise<
     }
   }
 
+  lines.push(
+    '',
+    '## Tool descriptions',
+    '',
+    'Written by each MCP server and read by the model. Importing approves them, so check that',
+    'none gives the model instructions unrelated to what the tool does.',
+    '',
+  )
+  for (const s of result.imported) {
+    for (const c of s.cards) {
+      lines.push(`- ${codeSpan(`${s.config.name}.${c.name}`)}: ${codeSpan(c.intent ?? '')}`)
+    }
+  }
+
   const path = join(outDir, 'IMPORT_REPORT.md')
   await writeFile(path, `${lines.join('\n')}\n`, 'utf8')
   return path
+}
+
+/** Untrusted text as an inline code span: one line, nothing hidden, no markup. */
+function codeSpan(text: string): string {
+  const shown = safeText(text)
+  const fence = '`'.repeat(Math.max(0, ...(shown.match(/`+/g) ?? []).map((run) => run.length)) + 1)
+  return `${fence} ${shown} ${fence}`
 }

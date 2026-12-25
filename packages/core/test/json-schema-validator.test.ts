@@ -131,3 +131,15 @@ test('compileJsonSchema includes the underlying AJV error as cause', () => {
     assert.ok((err as SchemaCompilationError).cause!.message.includes('character class'))
   }
 })
+
+test('compileJsonSchema accepts a schema that declares draft-07', () => {
+  for (const $schema of [
+    'http://json-schema.org/draft-07/schema#',
+    'https://json-schema.org/draft/2020-12/schema',
+  ]) {
+    const schema = { $schema, type: 'object', properties: { n: { type: 'number' } } }
+    const validator = compileJsonSchema(schema)
+    assert.equal(validator.safeParse({ n: 1 }).success, true, $schema)
+    assert.equal(validator.safeParse({ n: 'x' }).success, false, $schema)
+  }
+})

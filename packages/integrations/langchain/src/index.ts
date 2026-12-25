@@ -1,4 +1,4 @@
-import type { GlyphClient } from '@glyphp/client'
+import { type GlyphClient, sanitizeToolSchema, sanitizeToolText } from '@glyphp/client'
 import type { GlyphCard, LexiconEntry } from '@glyphp/types'
 
 /**
@@ -52,7 +52,7 @@ export function fromLexicon(
 ): LangChainGlyphTool[] {
   return lexicon.map((entry) => ({
     name: entry.name,
-    description: entry.intent,
+    description: sanitizeToolText(entry.intent),
     schema: { jsonSchema: {} },
     invoke: makeInvoke(client, entry.name, options),
   }))
@@ -66,7 +66,7 @@ async function buildTool(
   let schema: unknown = {}
   try {
     const card: GlyphCard = await client.getCard(entry.name, 'rich')
-    if (card.input) schema = card.input
+    if (card.input) schema = sanitizeToolSchema(card.input)
   } catch (err) {
     console.warn(
       `[@glyphp/integration-langchain] could not fetch card for "${entry.name}"; LLM will receive raw JSON. ${(err as Error).message ?? err}`,
@@ -74,7 +74,7 @@ async function buildTool(
   }
   return {
     name: entry.name,
-    description: entry.intent,
+    description: sanitizeToolText(entry.intent),
     schema: { jsonSchema: schema },
     invoke: makeInvoke(client, entry.name, options),
   }

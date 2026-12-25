@@ -70,9 +70,8 @@ consumer's pin store, never on the wire.
 | `changed` | a pin exists but `id` or `publicKey` differs | blocked — pending review |
 | `revoked` | the consumer has explicitly distrusted this tool | blocked — re-approval must be deliberate |
 
-The reference client (`@glyphp/client`) implements `unknown`, `approved`, and
-`changed` today; `revoked` is a thin future addition (a consumer-side flag the
-pin store carries, checked before execution).
+The reference client (`@glyphp/client`) implements all four; `revoked` is a
+consumer-side flag the pin store carries, checked before execution.
 
 Provider-side maturity labels — `draft`, `stable`, `deprecated` — are
 deliberately **not** lifecycle states here. They MAY appear as advisory card

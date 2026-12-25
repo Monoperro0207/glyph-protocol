@@ -24,7 +24,8 @@
  *   ticket flow for an MCP client that has no ticket concept — the call is
  *   refused with a clear error).
  * - **Consumed server-side**: card signatures (verified by GlyphClient),
- *   receipt signatures (verified by GlyphClient), the SealedEnvelope's
+ *   receipt signatures (held to the approved card only when the client has
+ *   pins and `secureMode`), the SealedEnvelope's
  *   `inspection` report — when it removed anything, a brief note is appended
  *   to the MCP content so the calling model sees that sanitization happened.
  * - **Lost**: the cryptographic receipt itself, the publicKey, the
@@ -35,7 +36,7 @@
  * See `spec/tests/hermes-deepseek.md` for a worked example.
  */
 
-import type { GlyphClient } from '@glyphp/client'
+import { type GlyphClient, sanitizeToolSchema, sanitizeToolText } from '@glyphp/client'
 import type { GlyphCard, SealedEnvelope } from '@glyphp/types'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
@@ -118,7 +119,7 @@ export function mcpServerFromGlyph(client: GlyphClient, options: BridgeOptions =
       tools: Array.from(cards.values()).map((card) => ({
         name: sanitizeMcpName(card.name),
         description: describeForMcp(card),
-        inputSchema: (card.input as Record<string, unknown>) ?? {
+        inputSchema: sanitizeToolSchema(card.input as Record<string, unknown>) ?? {
           type: 'object',
         },
       })),
@@ -164,7 +165,9 @@ export function mcpServerFromGlyph(client: GlyphClient, options: BridgeOptions =
         content: [
           {
             type: 'text',
-            text: `Glyph call failed: ${err instanceof Error ? err.message : String(err)}`,
+            text: sanitizeToolText(
+              `Glyph call failed: ${err instanceof Error ? err.message : String(err)}`,
+            ),
           },
         ],
       }
@@ -189,7 +192,7 @@ function describeForMcp(card: GlyphCard): string {
   if (!card.cost.reversible) tags.push('not reversible')
   if (card.cost.requiresConfirmation) tags.push('requires confirmation')
   const suffix = tags.length > 0 ? ` (${tags.join(', ')})` : ''
-  return `${card.intent}${suffix}`
+  return `${sanitizeToolText(card.intent)}${suffix}`
 }
 
 /**

@@ -20,7 +20,7 @@
  * use eager mode. Test, don't assume.
  */
 
-import type { GlyphClient } from '@glyphp/client'
+import { type GlyphClient, sanitizeToolSchema, sanitizeToolText } from '@glyphp/client'
 import type { GlyphCard, SealedEnvelope } from '@glyphp/types'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
@@ -100,7 +100,7 @@ export function mcpServerFromGlyphLazy(
         await ensureIndex()
         const entries = Array.from(cards.values()).map((c) => ({
           name: c.name,
-          intent: c.intent,
+          intent: sanitizeToolText(c.intent),
           riskTier: c.cost.riskTier,
         }))
         return {
@@ -121,9 +121,9 @@ export function mcpServerFromGlyphLazy(
               type: 'text',
               text: JSON.stringify({
                 name: card.name,
-                intent: card.intent,
-                input: card.input,
-                output: card.output,
+                intent: sanitizeToolText(card.intent),
+                input: sanitizeToolSchema(card.input),
+                output: sanitizeToolSchema(card.output),
                 cost: card.cost,
               }),
             },
@@ -160,7 +160,7 @@ function errorResult(msg: string): {
   isError: boolean
   content: Array<{ type: string; text: string }>
 } {
-  return { isError: true, content: [{ type: 'text', text: msg }] }
+  return { isError: true, content: [{ type: 'text', text: sanitizeToolText(msg) }] }
 }
 
 function envelopeToMcpResult(envelope: SealedEnvelope): {

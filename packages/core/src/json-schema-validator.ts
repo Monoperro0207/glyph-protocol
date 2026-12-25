@@ -1,16 +1,20 @@
 // Ajv 8 ships as CommonJS with a default export that TS sees as a namespace
 // under ESM; unwrap once to get the actual constructor.
+
+import AjvDraft07Import from 'ajv'
 import Ajv2020Import from 'ajv/dist/2020.js'
 import addFormatsImport from 'ajv-formats'
 import { z } from 'zod'
 
-const Ajv2020 = ((Ajv2020Import as any).default ?? Ajv2020Import) as new (
+type AjvConstructor = new (
   opts?: object,
 ) => {
   compile: (schema: object) => ((value: unknown) => boolean) & {
     errors?: Array<{ instancePath?: string; message?: string }> | null
   }
 }
+const Ajv2020 = ((Ajv2020Import as any).default ?? Ajv2020Import) as AjvConstructor
+const AjvDraft07 = ((AjvDraft07Import as any).default ?? AjvDraft07Import) as AjvConstructor
 const addFormats = ((addFormatsImport as any).default ?? addFormatsImport) as (
   ajv: unknown,
   formats?: string[] | object,
@@ -77,6 +81,14 @@ export function validateSchemaComplexity(schema: unknown, maxNodes = 1000, maxDe
   walk(schema, 1)
 }
 
+/** True when the schema's root `$schema` declares JSON Schema draft-07. */
+function isDraft07(schema: unknown): boolean {
+  const dialect = (schema as { $schema?: unknown }).$schema
+  return (
+    typeof dialect === 'string' && /^https?:\/\/json-schema\.org\/draft-07\/schema#?$/.test(dialect)
+  )
+}
+
 /**
  * Options for `compileJsonSchema`.
  */
@@ -90,7 +102,9 @@ export interface CompileJsonSchemaOptions {
 }
 
 /**
- * Compiles a JSON Schema (draft 2020-12) into a Zod-compatible validator.
+ * Compiles a JSON Schema into a Zod-compatible validator. The dialect is
+ * draft 2020-12 unless the schema's own `$schema` names draft-07, which many
+ * MCP servers still emit.
  *
  * The protocol promises that a server validates handler output against the
  * card's declared `output` schema before sealing the envelope. Native glyphs
@@ -123,7 +137,7 @@ export function compileJsonSchema(schema: unknown, opts?: CompileJsonSchemaOptio
     return z.unknown()
   }
 
-  const ajv = new Ajv2020({
+  const ajv = new (isDraft07(schema) ? AjvDraft07 : Ajv2020)({
     strict: false,
     allErrors: true,
     coerceTypes: false,

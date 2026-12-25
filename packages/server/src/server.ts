@@ -95,6 +95,11 @@ function withTimeout<T>(promise: Promise<T>, ms: number, onTimeout?: () => void)
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
 
+/** True when `hostname` only accepts connections from this machine. */
+function isLoopback(hostname: string | undefined): boolean {
+  return hostname === 'localhost' || hostname === '::1' || /^127\./.test(hostname ?? '')
+}
+
 export class GlyphServer {
   private app = new Hono()
   private glyphs = new Map<string, GlyphDefinition<any, any>>()
@@ -104,6 +109,7 @@ export class GlyphServer {
   private dedupe?: { ttlMs: number; store: DedupeStore }
   private logger: GlyphLogger
   private port: number
+  private hostname?: string
   private signer: GlyphSigner
   private auth?: AuthConfig
   private rateLimit?: RateLimitConfig
@@ -116,6 +122,13 @@ export class GlyphServer {
 
   constructor(options?: {
     port?: number
+    /**
+     * Network interface to listen on. Pass `'127.0.0.1'` for a server only
+     * this machine should reach. Unset, Node listens on every interface, so
+     * other machines on the network can connect; `start()` warns when that is
+     * the case and no `auth` is configured.
+     */
+    hostname?: string
     keyPair?: GlyphKeyPair
     /** Pluggable signer — when provided, takes precedence over keyPair. */
     signer?: GlyphSigner
@@ -195,6 +208,7 @@ export class GlyphServer {
     }
 
     this.port = options?.port ?? 3100
+    this.hostname = options?.hostname
     this.auth = options?.auth
     this.rateLimit = options?.rateLimit
     this.callTimeoutMs = options?.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS
@@ -334,6 +348,24 @@ export class GlyphServer {
       }
       this.logger.error('[glyph] unhandled error:', err)
       return errorResponse(c, 500, 'INTERNAL_ERROR', 'Internal server error')
+    })
+
+    // Browsers send a cross-site POST without a CORS preflight when its body is
+    // text/plain or a form, so a web page could otherwise run tools on a server
+    // that has no auth. Requests from outside a browser carry no Origin.
+    app.use('*', async (c, next) => {
+      if (c.req.method === 'POST' && c.req.header('origin') !== undefined) {
+        const type = (c.req.header('content-type') ?? '').split(';')[0]?.trim().toLowerCase()
+        if (type !== 'application/json') {
+          return errorResponse(
+            c,
+            400,
+            'MALFORMED_JSON',
+            'Requests from a browser must be sent as application/json',
+          )
+        }
+      }
+      return next()
     })
 
     // The rate limiter runs first, but it is given the auth verifier so an
@@ -626,7 +658,11 @@ export class GlyphServer {
           c,
           502,
           'HANDLER_ERROR',
-          err instanceof Error ? err.message : 'The handler threw an error',
+          // The message can quote upstream text (an MCP or HTTP error), and it
+          // reaches the model like a result does: same cleaning as the payload.
+          err instanceof Error
+            ? (sanitize(err.message).value as string)
+            : 'The handler threw an error',
         )
       }
       const latencyMs = Date.now() - start
@@ -692,8 +728,14 @@ export class GlyphServer {
   }
 
   async start(): Promise<void> {
+    if (!this.auth && !isLoopback(this.hostname)) {
+      this.logger.warn(
+        '[glyph] No auth configured and listening beyond this machine: anyone who can reach ' +
+          "this port can call these tools. Set `auth`, or `hostname: '127.0.0.1'` for local use.",
+      )
+    }
     return new Promise((resolve) => {
-      serve({ fetch: this.app.fetch, port: this.port }, () => {
+      serve({ fetch: this.app.fetch, port: this.port, hostname: this.hostname }, () => {
         console.log(`Glyph server running on http://localhost:${this.port}`)
         resolve()
       })

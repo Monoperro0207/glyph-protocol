@@ -1,7 +1,10 @@
 import { glyphsFromMcpClient } from '@glyphp/adapter-mcp'
 import type { GlyphDefinition } from '@glyphp/server'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import {
+  getDefaultEnvironment,
+  StdioClientTransport,
+} from '@modelcontextprotocol/sdk/client/stdio.js'
 import type { McpServerConfig } from './types.js'
 
 /**
@@ -29,10 +32,10 @@ export async function importOneServer(
   const transport = new StdioClientTransport({
     command: config.transport.command,
     args: config.transport.args,
-    env: {
-      ...(process.env as Record<string, string>),
-      ...(config.transport.env ?? {}),
-    },
+    // Only the basics (PATH, HOME, ...) plus what the client config declares.
+    // The server being imported is not trusted yet: it must not receive every
+    // secret that happens to be in this shell.
+    env: { ...getDefaultEnvironment(), ...(config.transport.env ?? {}) },
   })
   const client = new Client({ name: 'glyph-import-mcp', version: '0.1.0' })
   try {

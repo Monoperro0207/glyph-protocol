@@ -71,14 +71,16 @@ function freshKey() {
   return crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' })
 }
 
-test('a genuine bundle verifies cryptographically → valid + trusted', async () => {
+test('a genuine bundle with no expected digest is valid but not trusted (RFC-0008 §3.2)', async () => {
   const { publicKey, privateKey } = freshKey()
+  // It could attest any artifact this signer ever signed, so it must not open
+  // the requireAttestation gate.
   const v = new SigstoreBundleVerifier({ trustMaterial: trustFor(publicKey) })
   const result = await v.verify(
     cardWith(signBundleJSON(privateKey, statementFor('deploy-release'))),
   )
   assert.equal(result.valid, true)
-  assert.equal(result.trusted, true)
+  assert.equal(result.trusted, false)
   assert.equal(result.details?.subjectDigest, SUBJECT_DIGEST)
 })
 

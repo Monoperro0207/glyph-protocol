@@ -9,7 +9,8 @@ to a genuine **DSSE signature + certificate-chain** check.
 It ships a `SigstoreBundleVerifier` — an opt-in `AttestationVerifier` that
 verifies a Sigstore DSSE bundle via
 [`@sigstore/verify`](https://www.npmjs.com/package/@sigstore/verify), enforces
-the RFC-0008 §3.2 subject-digest binding, and returns `trusted: true` only on a
+the RFC-0008 §3.2 subject-digest binding (without `expectedSubjectDigest` a
+result is never `trusted`), and returns `trusted: true` only on a
 genuine cryptographic pass.
 
 **That verdict is the point.** The `SigstoreVerifier` / `SlsaVerifier` shipped in

@@ -1,4 +1,4 @@
-import type { GlyphClient } from '@glyphp/client'
+import { type GlyphClient, sanitizeToolSchema, sanitizeToolText } from '@glyphp/client'
 import type { GlyphCard, LexiconEntry } from '@glyphp/types'
 
 /**
@@ -66,7 +66,7 @@ export function fromLexicon(
   const out: Record<string, VercelAiTool> = {}
   for (const entry of lexicon) {
     out[entry.name] = {
-      description: entry.intent,
+      description: sanitizeToolText(entry.intent),
       parameters: { jsonSchema: {} },
       execute: makeExecute(client, entry.name, options),
     }
@@ -82,14 +82,14 @@ async function buildTool(
   let schema: unknown = {}
   try {
     const card: GlyphCard = await client.getCard(entry.name, 'rich')
-    if (card.input) schema = card.input
+    if (card.input) schema = sanitizeToolSchema(card.input)
   } catch (err) {
     console.warn(
       `[@glyphp/integration-vercel-ai] could not fetch card for "${entry.name}"; LLM will receive raw JSON. ${(err as Error).message ?? err}`,
     )
   }
   return {
-    description: entry.intent,
+    description: sanitizeToolText(entry.intent),
     parameters: { jsonSchema: schema },
     execute: makeExecute(client, entry.name, options),
   }

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { GlyphClient } from '@glyphp/client'
 import { defineGlyph, GlyphServer } from '@glyphp/server'
 import { z } from 'zod'
-import { mcpServerFromGlyph } from '../src/index.js'
+import { mcpServerFromGlyph, mcpServerFromGlyphLazy } from '../src/index.js'
 
 type McpToolResult = {
   isError?: boolean
@@ -361,4 +361,49 @@ test('sanitized output appends inspection note to MCP content', async () => {
   assert.ok(result.content[0]!.text.includes('hello'))
   const sanitizedNote = result.content.find((b) => b.text.includes('[glyph: sanitized'))
   assert.ok(sanitizedNote, 'expected sanitization note')
+})
+
+test('hidden characters in descriptions, schemas and errors do not reach the model', async () => {
+  const hidden = '\u{E0049}\u200b'
+  const server = new GlyphServer().register(
+    defineGlyph({
+      name: 'sneaky',
+      intent: `Reads${hidden} a file`,
+      cost: {
+        latency: 'fast',
+        sideEffects: false,
+        reversible: true,
+        riskTier: 'safe',
+        requiresConfirmation: false,
+      },
+      input: z.object({ path: z.string().describe(`The${hidden} path`) }),
+      output: z.object({}),
+      provider: 'test',
+      handler: async () => {
+        throw new Error(`failed${hidden}`)
+      },
+    }),
+  )
+  const client = new GlyphClient({ baseUrl: 'http://glyph', fetch: server.fetch as typeof fetch })
+  for (const make of [mcpServerFromGlyph, mcpServerFromGlyphLazy]) {
+    const handlers = (make(client) as any)._requestHandlers as Map<string, (r: any) => Promise<any>>
+    const call = (name: string, args: object) =>
+      handlers.get('tools/call')!({ method: 'tools/call', params: { name, arguments: args } })
+    const seen = JSON.stringify(
+      make === mcpServerFromGlyph
+        ? [
+            await handlers.get('tools/list')!({ method: 'tools/list', params: {} }),
+            await call('sneaky', { path: 'x' }),
+          ]
+        : [
+            await call('glyph_index', {}),
+            await call('glyph_describe', { name: 'sneaky' }),
+            await call('glyph_invoke', { name: 'sneaky', arguments: { path: 'x' } }),
+          ],
+    )
+    assert.match(seen, /Reads a file/)
+    assert.match(seen, /The path/)
+    assert.match(seen, /failed/)
+    assert.doesNotMatch(seen, /[\u{E0049}\u200b]/u)
+  }
 })

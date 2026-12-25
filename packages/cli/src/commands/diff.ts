@@ -11,12 +11,19 @@ export interface DiffResult {
 /**
  * Loads two glyph cards (each a file path or an `http(s)` URL) and classifies
  * how they differ. `ok` is false when the diff carries a breaking change, so
- * `glyph diff-card` can gate CI on an un-reviewed tool update.
+ * `glyph diff-card` can gate CI on an un-reviewed tool update. With `strict` it
+ * is false on any change: rewritten descriptions are not breaking for callers,
+ * but the model reads them, so they can carry injected instructions.
  */
-export async function runDiffCard(oldSource: string, newSource: string): Promise<DiffResult> {
+export async function runDiffCard(
+  oldSource: string,
+  newSource: string,
+  options: { strict?: boolean } = {},
+): Promise<DiffResult> {
   const [approved, next] = await Promise.all([loadCard(oldSource), loadCard(newSource)])
   const diff = diffCards(approved, next)
-  return { ok: !diff.requiresApproval, report: formatDiff(approved, next, diff) }
+  const ok = options.strict ? !diff.changed : !diff.requiresApproval
+  return { ok, report: formatDiff(approved, next, diff) }
 }
 
 /** Renders a CardDiff as a human-readable report. */
@@ -47,7 +54,7 @@ export function formatDiff(approved: GlyphCard, next: GlyphCard, diff: CardDiff)
     `  key changed:  ${diff.keyChanged ? 'yes' : 'no'}`,
     diff.requiresApproval
       ? 'REQUIRES APPROVAL — breaking changes present, re-approval needed'
-      : 'REVIEW — descriptive changes only, no breaking change',
+      : 'REVIEW — descriptive changes only, no breaking change. The model reads this text: check it for instructions',
   )
   return lines.join('\n')
 }

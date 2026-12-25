@@ -10,6 +10,8 @@ import type {
   McpToolAnnotations,
 } from './mcp-types.js'
 
+export type { McpToolLock, ToolLockCheck, WithheldTool } from './lock.js'
+export { checkToolLock, createToolLock, describeWithheldTool } from './lock.js'
 export type {
   McpCallFn,
   McpClientLike,
@@ -157,21 +159,26 @@ export { compileJsonSchema } from '@glyphp/core'
 // Words that, when they appear in a tool name, mark it as risky regardless of
 // what the MCP server's annotations claim.
 const DANGEROUS_TOOL_WORDS =
-  /\b(delete|destroy|remove|truncate|exec|overwrite|wipe|purge|drop|write|update|kill)\b/
+  /\b(delete|destroy|remove|truncate|exec|execute|eval|shell|overwrite|wipe|erase|purge|drop|write|update|kill|terminate|uninstall|send|pay|transfer|refund|merge|publish|deploy)\b/
 
-function isDangerousName(name: string): boolean {
-  const normalized = name
+// Words that do not prove a tool is risky, but contradict a `readOnlyHint`
+// enough that the claim alone must not make it `safe`.
+const AMBIGUOUS_TOOL_WORDS = /\b(run|invoke|command|create|set|reset|revoke|post|submit|install)\b/
+
+function toolWords(name: string): string {
+  return name
     .replace(/[_-]+/g, ' ')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .toLowerCase()
-  return DANGEROUS_TOOL_WORDS.test(normalized)
 }
 
 function deriveCost(toolName: string, annotations?: McpToolAnnotations): GlyphCard['cost'] {
   // MCP annotations are advisory, not authority. A dangerous-looking tool
   // name overrides a benign readOnlyHint — a malicious server can lie.
-  const dangerousName = isDangerousName(toolName)
-  const readOnly = annotations?.readOnlyHint === true && !dangerousName
+  const words = toolWords(toolName)
+  const dangerousName = DANGEROUS_TOOL_WORDS.test(words)
+  const readOnly =
+    annotations?.readOnlyHint === true && !dangerousName && !AMBIGUOUS_TOOL_WORDS.test(words)
   const destructive = annotations?.destructiveHint === true || dangerousName
   return {
     latency: 'medium',

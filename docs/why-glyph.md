@@ -10,11 +10,11 @@ table below names when it is.
 | Discoverable, machine-readable contract | yes (per-call) | yes (per-spec) | yes (per-server) | yes (per-tool, content-addressed) |
 | Output is signed and tamper-evident | no | no | no | **yes** |
 | Cards are content-addressed (a change is detectable) | no | no | no | **yes** |
-| Output is sanitised against prompt-injection | no | no | no | **yes** |
+| Hidden characters removed from tool output | no | no | no | **yes** (visible injected text is not) |
 | Cost / risk / reversibility annotations | no | no | partial (annotations) | **yes, structured** |
-| Confirmation gate enforced by the server | no | no | no | **yes** |
+| Two-step confirmation token enforced by the server | no | no | no | **yes** (does not prove a person approved) |
 | Auditable signed receipt per call | no | no | no | **yes** |
-| Key rotation / revocation in the protocol | n/a | n/a | no | **yes (RFC-0001)** |
+| Key rotation / revocation in the protocol | n/a | n/a | no | **yes (RFC-0001)**; clients re-approve after a rotation |
 | Adapter-friendly (consumes existing OpenAPI/MCP) | n/a | n/a | n/a | **yes** |
 
 ## When function-calling is enough
@@ -56,8 +56,8 @@ hoist MCP tools to glyphs the day you cross a trust boundary.)
   advisory annotation that the model is free to ignore.
 - You need **audit receipts** that survive log rotation and can be
   re-verified independently of the runtime.
-- You need to **rotate or revoke a signing key** without invalidating
-  every previously approved tool ([RFC-0001](../spec/rfcs/RFC-0001-key-registry.md)).
+- You need to **publish key rotations and revocations** in a form others can
+  verify; the TypeScript client still asks for re-approval after a rotation ([RFC-0001](../spec/rfcs/RFC-0001-key-registry.md)).
 - You want a **conformance contract** with levels a server can advertise.
 - You expect to **adopt other protocols' tools** (MCP, OpenAPI) without
   giving up the guarantees above.

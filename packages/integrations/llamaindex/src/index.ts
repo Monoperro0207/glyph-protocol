@@ -1,4 +1,4 @@
-import type { GlyphClient } from '@glyphp/client'
+import { type GlyphClient, sanitizeToolSchema, sanitizeToolText } from '@glyphp/client'
 import type { GlyphCard, LexiconEntry } from '@glyphp/types'
 
 /**
@@ -45,7 +45,7 @@ export function fromLexicon(
 ): LlamaIndexGlyphTool[] {
   return lexicon.map((entry) => ({
     name: entry.name,
-    description: entry.intent,
+    description: sanitizeToolText(entry.intent),
     parameters: { type: 'object', properties: {} },
     fn: makeFn(client, entry.name, options),
   }))
@@ -59,7 +59,7 @@ async function buildTool(
   let parameters: LlamaIndexGlyphTool['parameters'] = { type: 'object', properties: {} }
   try {
     const card: GlyphCard = await client.getCard(entry.name, 'rich')
-    parameters = mapToObjectSchema(card.input)
+    parameters = mapToObjectSchema(sanitizeToolSchema(card.input))
   } catch (err) {
     console.warn(
       `[@glyphp/integration-llamaindex] could not fetch card for "${entry.name}"; LLM will receive raw JSON. ${(err as Error).message ?? err}`,
@@ -67,7 +67,7 @@ async function buildTool(
   }
   return {
     name: entry.name,
-    description: entry.intent,
+    description: sanitizeToolText(entry.intent),
     parameters,
     fn: makeFn(client, entry.name, options),
   }
