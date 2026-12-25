@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 // The CLI's escaping for untrusted text; the bundle includes only this file.
 import { safeText } from '../../cli/src/terminal-safe.js'
@@ -83,20 +84,42 @@ function nodeFor(command: string): string {
     : process.execPath
 }
 
-function capture(
+const backupOf = (home: string, file: string): string => {
+  const place = createHash('sha256').update(file).digest('hex').slice(0, 8)
+  return join(home, 'backups', `${place}-${basename(file)}`)
+}
+
+/** Config files often hold keys: their copies go once Guard no longer changes the original. */
+function dropBackups(home: string): void {
+  const folder = join(home, 'backups')
+  if (!existsSync(folder)) return
+  const needed = new Set(records(home).map(({ record }) => backupOf(home, record.configFile)))
+  for (const name of readdirSync(folder)) {
+    if (!needed.has(join(folder, name))) rmSync(join(folder, name))
+  }
+}
+
+async function capture(
   dir: string,
   record: ServerRecord,
   args: string[],
   server: ConfiguredServer,
 ): Promise<Offered> {
   const launch = launchOf(dir, record, args)
-  const env = Object.entries(server.env).map(([k, v]) => [k, expand(v)])
-  return readOfferedTools({
-    command: expand(launch.command),
-    args: launch.args.map(expand),
-    env: { ...basicEnvironment(), ...Object.fromEntries(env) },
-    ...(server.cwd === undefined ? {} : { cwd: expand(server.cwd) }),
-  })
+  // Stands in for the open project: whichever one it is, the tools are the same.
+  const workspace = mkdtempSync(join(tmpdir(), 'guard-workspace-'))
+  const fill = (text: string) => expand(text, workspace)
+  try {
+    const env = Object.entries(server.env).map(([k, v]) => [k, fill(v)])
+    return await readOfferedTools({
+      command: fill(launch.command),
+      args: launch.args.map(fill),
+      env: { ...basicEnvironment(), ...Object.fromEntries(env) },
+      ...(server.cwd === undefined ? {} : { cwd: fill(server.cwd) }),
+    })
+  } finally {
+    rmSync(workspace, { recursive: true, force: true })
+  }
 }
 
 function saveFrozen(dir: string, frozen: FrozenPackage, files: Fingerprints): void {
@@ -214,12 +237,12 @@ export async function turnOn(
   if (ownFile !== runtimePath(home)) {
     writeFileAtomic(runtimePath(home), readFileSync(ownFile, 'utf8'), 0o700)
   }
-  const backups = join(home, 'backups', new Date().toISOString().replaceAll(':', '-'))
-  for (const [i, file] of [...new Set(targets.map((s) => s.configFile))].entries()) {
-    mkdirSync(backups, { recursive: true, mode: 0o700 })
-    writeFileAtomic(join(backups, `${i}-${basename(file)}`), readFileSync(file, 'utf8'))
+  const inUse = new Set(records(home).map(({ record }) => record.configFile))
+  for (const file of new Set(targets.map((s) => s.configFile))) {
+    // A file Guard already changed keeps its copy from before Guard.
+    if (!inUse.has(file)) writeFileAtomic(backupOf(home, file), readFileSync(file, 'utf8'))
   }
-  terminal.print(`Copies saved in ${backups}`)
+  terminal.print(`Copies saved in ${join(home, 'backups')}`)
   terminal.print('')
   let failed = 0
   for (const server of targets) {
@@ -230,6 +253,7 @@ export async function turnOn(
       terminal.print(`${label(server)}: NOT protected: ${safeText(message(err))}`)
     }
   }
+  dropBackups(home)
   if (failed < targets.length) {
     terminal.print('')
     terminal.print('Restart your apps so they start using Guard.')
@@ -284,6 +308,7 @@ export function turnOff(home: string, terminal: Terminal, only?: string): number
       terminal.print(`  its original command: ${safeText(JSON.stringify(record.original))}`)
     }
   }
+  dropBackups(home)
   if (targets.length > left) terminal.print('Restart your apps to finish.')
   return left > 0 ? 1 : 0
 }

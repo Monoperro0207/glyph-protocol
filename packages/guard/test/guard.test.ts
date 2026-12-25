@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { review } from '../src/commands.js'
@@ -88,9 +96,14 @@ test('off leaves the config exactly as it was', async () => {
   await m.run('on', '--yes')
   assert.notEqual(readFileSync(m.config, 'utf8'), original)
   assert.match((await m.run('on', '--yes')).output, /Already protected: demo \(Cursor\)/)
+  const backups = join(m.folder(), 'backups')
+  const [copy, ...others] = readdirSync(backups)
+  assert.equal(readFileSync(join(backups, copy as string), 'utf8'), original)
+  assert.deepEqual(others, [])
   const { code, output } = await m.run('off')
   assert.equal(code, 0, output)
   assert.equal(readFileSync(m.config, 'utf8'), original)
+  assert.deepEqual(readdirSync(backups), [], 'copies may hold keys, so none stays behind')
   assert.match((await m.run('status')).output, /demo \(Cursor\): NOT protected/)
 })
 
@@ -222,6 +235,32 @@ test('a server that does not start is left as it was', async () => {
   assert.match(output, /broken \(Cursor\): NOT protected: it stopped while starting/)
   assert.match(output, /variable \(Cursor\): NOT protected: it uses \$\{NOT_SET_ANYWHERE\}/)
   assert.equal(readFileSync(m.config, 'utf8'), original)
+  assert.deepEqual(readdirSync(join(m.folder(), 'backups')), [])
+})
+
+test('a server that uses the open project is protected, and keeps the variable', async () => {
+  const script = join(temporary('script'), 'server.cjs')
+  writeFileSync(
+    script,
+    serverSource(
+      [tool('greet')],
+      "if (!require('fs').existsSync(process.argv[2])) process.exit(1)",
+    ),
+  )
+  const m = await machine({
+    demo: { command: process.execPath, args: [script, '${workspaceFolder}'] },
+  })
+  assert.match((await m.run('on', '--yes')).output, /1 tool approved/)
+  assert.equal(m.servers().demo?.args.at(-1), '${workspaceFolder}')
+})
+
+test('personal config reached through a link is not taken for a project file', async () => {
+  const m = await machine({ web: { url: 'https://example.com/mcp' } })
+  const link = join(temporary('link'), 'home')
+  symlinkSync(m.home, link)
+  const { output } = await m.run('status')
+  assert.doesNotMatch(output, /shared/)
+  assert.doesNotMatch((await m.runFrom(link, 'status')).output, /shared/)
 })
 
 test('without a terminal, on changes nothing unless told to', async () => {

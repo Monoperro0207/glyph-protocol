@@ -48,7 +48,7 @@ We ran the rule over 21,902 real changes to MCP tools from the public [HISTOR re
 
 ## Where things are
 
-Everything is in `~/.glyph/guard`: the frozen copies, the approved tools and the config backups. Guard sends no data anywhere. It uses your own `npm` and `uv` to download packages.
+Everything is in `~/.glyph/guard`: the frozen copies, the approved tools and a copy of each config file as it was before Guard, which `off` deletes. Guard sends no data anywhere. It uses your own `npm` and `uv` to download packages.
 
 Some servers save data next to their own code. Guard copies the data it finds in the `npx` cache, carries it along on `update`, and keeps it in `~/.glyph/guard/kept` on `off`.
 

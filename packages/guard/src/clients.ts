@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir, platform } from 'node:os'
-import { join } from 'node:path'
+import { basename, join, sep } from 'node:path'
 import toml from '@iarna/toml'
 import { sameJson } from './growth.js'
 import { type CommandLine, replaceFile } from './store.js'
@@ -80,9 +80,12 @@ export function discover(cwd = process.cwd()): Discovery {
       readBlock(found, file, settings.mcpServers, ['projects', project, 'mcpServers'], project)
     }
   }
+  const personal = new Set(
+    configFiles().flatMap((f) => (existsSync(f.path) ? [realpathSync(f.path)] : [])),
+  )
   for (const name of PROJECT_FILES) {
     const path = join(cwd, name)
-    if (existsSync(path) && !configFiles().some((f) => f.path === path)) {
+    if (existsSync(path) && !personal.has(realpathSync(path))) {
       // Whoever wrote the project chose these servers, and the file is shared.
       found.skipped.push({
         what: path,
@@ -134,18 +137,29 @@ function readBlock(
   }
 }
 
-/** Fills in `${VAR}`, `${VAR:-default}` and `${env:VAR}`, as the clients do. */
-export function expand(text: string): string {
-  const filled = text.replace(
-    /\$\{(?:env:)?([A-Za-z_]\w*)(?::-([^}]*))?\}/g,
-    (whole, name, otherwise) => {
-      if (name === 'userHome') return homedir()
-      return process.env[name] ?? otherwise ?? whole
+/**
+ * Fills in `${VAR}`, `${VAR:-default}`, `${env:VAR}` and Cursor's own names, as
+ * the clients do. `workspace` stands in for the open project.
+ */
+export function expand(text: string, workspace: string): string {
+  const own: Record<string, string> = {
+    userHome: homedir(),
+    workspaceFolder: workspace,
+    workspaceFolderBasename: basename(workspace),
+    pathSeparator: sep,
+    '/': sep,
+  }
+  return text.replace(
+    /\$\{(?:(env:)?([A-Za-z_]\w*)(?::-([^}]*))?|[^}]*)\}/g,
+    (whole, env?: string, name?: string, otherwise?: string) => {
+      const key = name ?? whole.slice(2, -1)
+      if (env === undefined && Object.hasOwn(own, key)) return own[key] as string
+      const value = (name === undefined ? undefined : process.env[name]) ?? otherwise
+      if (value === undefined)
+        throw new Error(`it uses ${whole}, which has no value in this terminal`)
+      return value
     },
   )
-  const missing = /\$\{[^}]*\}/.exec(filled)
-  if (missing) throw new Error(`it uses ${missing[0]}, which has no value in this terminal`)
-  return filled
 }
 
 const commandLine = (entry: Json): CommandLine => ({

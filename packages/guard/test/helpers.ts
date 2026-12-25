@@ -140,15 +140,24 @@ export class Machine {
     return this.execute(this.guard, args)
   }
 
+  /** The same, with another path to the home folder. */
+  runFrom(home: string, ...args: string[]): Promise<{ code: number; output: string }> {
+    return this.execute(this.guard, args, { ...this.env, HOME: home })
+  }
+
   /** The copy of Guard the config points to. */
   runInstalled(...args: string[]): Promise<{ code: number; output: string }> {
     return this.execute(join(this.folder(), 'guard.mjs'), args)
   }
 
-  private async execute(file: string, args: string[]): Promise<{ code: number; output: string }> {
+  private async execute(
+    file: string,
+    args: string[],
+    env = this.env,
+  ): Promise<{ code: number; output: string }> {
     try {
       const { stdout, stderr } = await promisify(execFile)(process.execPath, [file, ...args], {
-        env: this.env,
+        env,
         cwd: this.home,
       })
       return { code: 0, output: stdout + stderr }
