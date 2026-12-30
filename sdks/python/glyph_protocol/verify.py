@@ -212,7 +212,8 @@ def verify_key_registry_update(previous: dict, next: dict) -> bool:
     must be in `next` with the same signed fields, and still revoked if it was.
     Only the genesis may change its `validFrom`: no parent key signs it, and a
     server may rebuild that entry on every start. New entries and new
-    revocations are allowed. A client that keeps the last registry it accepted
+    revocations are allowed, but not a new entry signed by a key that
+    `previous` already lists as revoked. A client that keeps the last registry it accepted
     can so refuse an older one, or a fork, that hides a revocation it has
     already seen. Malformed input returns False.
     """
@@ -227,6 +228,11 @@ def _check_key_registry_update(previous: dict, following: dict) -> bool:
         return False
     genesis = [e for e in previous["keys"] if e.get("signedBy") is None][0]
     if not verify_key_registry(following, genesis_fingerprint=genesis["fingerprint"]):
+        return False
+    known = {e["fingerprint"] for e in previous["keys"]}
+    revoked = {e["fingerprint"] for e in previous["keys"] if e.get("revokedAt") is not None}
+    # Only whoever took a revoked key would still sign with it.
+    if any(e["fingerprint"] not in known and e.get("signedBy") in revoked for e in following["keys"]):
         return False
     by_key = {e["publicKey"].lower(): e for e in following["keys"]}
     for entry in previous["keys"]:

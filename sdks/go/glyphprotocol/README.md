@@ -66,7 +66,8 @@ if ok, _ := glyphprotocol.VerifyKeyRegistryUpdate(savedRegistry, registry); !ok 
 ```
 
 A registry extends another when it has the same genesis key and keeps every
-earlier entry and revocation. Only the genesis entry may change its
+earlier entry and revocation, and no new entry is signed by a key already
+revoked. Only the genesis entry may change its
 `validFrom`, which some servers set again on every start.
 
 `ResolveKey` evaluates the current time and does not verify the registry. Use

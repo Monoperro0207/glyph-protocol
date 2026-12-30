@@ -79,6 +79,30 @@ test('verifyKeyRegistryUpdate refuses a fork signed by the revoked key', () => {
   }
 })
 
+test('verifyKeyRegistryUpdate refuses a new key vouched for by a revoked one', () => {
+  // Every known entry and revocation is kept, so only the new signer gives it away.
+  const d = generateKeyPair()
+  const entryC = buildKeyEntry(c.publicKey, T2, {
+    fingerprint: entryA.fingerprint,
+    privateKey: a.privateKey,
+  })
+  const entryD = buildKeyEntry(d.publicKey, T2, {
+    fingerprint: entryC.fingerprint,
+    privateKey: c.privateKey,
+  })
+  const forks = [
+    build([revokedA, entryB, entryC], c.privateKey),
+    build([revokedA, { ...entryB, revokedAt: T2 }, entryC], c.privateKey),
+    build([revokedA, entryB, entryC, entryD], d.privateKey),
+  ]
+  for (const fork of forks) {
+    assert.equal(verifyKeyRegistry(fork), true)
+    assert.equal(verifyKeyRegistryUpdate(revoked, fork), false)
+  }
+  // The same key may be revoked right after it signed its successor.
+  assert.equal(verifyKeyRegistryUpdate(initial, revoked), true)
+})
+
 test('verifyKeyRegistryUpdate refuses another genesis', () => {
   const other = build([buildKeyEntry(c.publicKey, T0)], c.privateKey)
   assert.equal(verifyKeyRegistryUpdate(initial, other), false)

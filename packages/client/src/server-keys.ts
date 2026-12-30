@@ -39,6 +39,7 @@ export class ServerKeys {
   private http: HttpKeyRegistry
   private accepted?: KeyRegistry
   private absentUntil = 0
+  private loading?: Promise<KeyRegistry>
 
   constructor(
     private baseUrl: string,
@@ -52,7 +53,12 @@ export class ServerKeys {
     if (!this.accepted && Date.now() < this.absentUntil) return { status: 'unknown' }
     let registry: KeyRegistry
     try {
-      registry = await this.http.registry()
+      // Shared by concurrent calls, so that no answer from before a rotation
+      // arrives after a newer one was accepted.
+      this.loading ??= this.load().finally(() => {
+        this.loading = undefined
+      })
+      registry = await this.loading
     } catch (err) {
       if (!(err instanceof NoRegistryError)) throw err
       if (this.accepted ?? (await this.store?.get(this.storeKey()))) {
@@ -61,9 +67,23 @@ export class ServerKeys {
       this.absentUntil = Date.now() + ABSENT_TTL_MS
       return { status: 'unknown' }
     }
-    // The cached registry is the same object until it is fetched again.
-    if (registry !== this.accepted) await this.accept(registry)
     return resolveKey(registry, publicKey)
+  }
+
+  private async load(): Promise<KeyRegistry> {
+    const registry = await this.http.registry()
+    // The cached registry is the same object until it is fetched again.
+    if (registry === this.accepted) return registry
+    try {
+      await this.accept(registry)
+      return registry
+    } catch (err) {
+      if (!(err instanceof RegistryHistoryError)) throw err
+    }
+    // One replica may lag behind a rotation: ask once more before refusing.
+    const again = await this.http.registry()
+    await this.accept(again)
+    return again
   }
 
   private async accept(registry: KeyRegistry): Promise<void> {

@@ -139,7 +139,9 @@ function checkKeyRegistry(registry: KeyRegistry, options: VerifyKeyRegistryOptio
  *    genesis may change its `validFrom`: no key signs it, and servers that
  *    build their registry at startup date it anew each time,
  *  - every entry with a `revokedAt` in `previous`, whatever its value, has one
- *    in `next`.
+ *    in `next`,
+ *  - no new entry is signed by a key that `previous` already lists as revoked:
+ *    only whoever took that key would still sign with it.
  *
  * New entries and new revocations are allowed. It cannot tell that the first
  * registry a consumer ever sees is already out of date.
@@ -148,6 +150,14 @@ export function verifyKeyRegistryUpdate(previous: KeyRegistry, next: KeyRegistry
   if (!verifyKeyRegistry(previous)) return false
   const genesisFingerprint = previous.keys.find((e) => e.signedBy == null)?.fingerprint
   if (!verifyKeyRegistry(next, { genesisFingerprint })) return false
+  const known = new Set(previous.keys.map((e) => e.fingerprint))
+  const revoked = new Set(
+    previous.keys.filter((e) => e.revokedAt != null).map((e) => e.fingerprint),
+  )
+  const signedByRevoked = next.keys.some(
+    (e) => !known.has(e.fingerprint) && revoked.has(e.signedBy as string),
+  )
+  if (signedByRevoked) return false
   const byPublicKey = new Map(next.keys.map((e) => [e.publicKey.toLowerCase(), e]))
   return previous.keys.every((before) => {
     const after = byPublicKey.get(before.publicKey.toLowerCase())

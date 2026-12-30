@@ -450,6 +450,10 @@ func TestKeyRegistryUpdateRejectsForks(t *testing.T) {
 			signedRegistry(t, c, regEntry(t, c, regT0, nil), regEntry(t, b, regT1, &c))},
 		{"validFrom changed", seen, signedRegistry(t, c, entryA, regEntry(t, b, regT0, &a), entryC)},
 		{"signedBy changed", seen, signedRegistry(t, c, entryA, entryB, regEntry(t, c, regT1, &a))},
+		{"new key signed by a revoked one", signedRegistry(t, b, revokedA, entryB),
+			signedRegistry(t, c, revokedA, entryB, regEntry(t, c, regT1, &a))},
+		{"known key revoked by the fork", signedRegistry(t, b, revokedA, entryB),
+			signedRegistry(t, c, revokedA, with(entryB, map[string]any{"revokedAt": regT1}), regEntry(t, c, regT1, &a))},
 	}
 	for _, tc := range cases {
 		assertVerifies(t, tc.name, tc.next, true)

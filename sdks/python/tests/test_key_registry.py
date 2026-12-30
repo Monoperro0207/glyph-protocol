@@ -241,6 +241,22 @@ def test_update_rejects_a_fork_that_leaves_an_entry_out() -> None:
     assert _extends(seen, fork) is False
 
 
+def test_update_rejects_a_new_key_vouched_for_by_a_revoked_one() -> None:
+    a, b, entry_a, entry_b = _rotated()
+    seen = _registry(b, [{**entry_a, "revokedAt": T1}, entry_b])
+    rogue, later = Key(), Key()
+    entry_rogue = _entry(rogue, T1, parent=a)
+    revoked_a = {**entry_a, "revokedAt": T1}
+    # Every known entry and revocation is kept: only the new signer gives it away.
+    for fork in (
+        _registry(rogue, [revoked_a, entry_b, entry_rogue]),
+        _registry(rogue, [revoked_a, {**entry_b, "revokedAt": T1}, entry_rogue]),
+        _registry(later, [revoked_a, entry_b, entry_rogue, _entry(later, T1, parent=rogue)]),
+    ):
+        assert verify_key_registry(fork) is True
+        assert _extends(seen, fork) is False
+
+
 def test_update_rejects_another_genesis() -> None:
     _, b, entry_a, entry_b = _rotated()
     c = Key()

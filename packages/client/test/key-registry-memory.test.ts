@@ -74,9 +74,19 @@ function setup(signer = second) {
   }
   card.signature = signGlyph(card, signer.privateKey)
 
-  const state = { keys: undefined as KeyRegistry | undefined, calls: 0 }
+  const state = {
+    keys: undefined as KeyRegistry | undefined,
+    /** Answers for the next requests of GET /keys, before `keys`. */
+    queue: [] as Array<{ keys: KeyRegistry; after?: Promise<void> }>,
+    calls: 0,
+  }
   const fetchImpl = (async (request: Request) => {
     if (request.url.endsWith('/keys')) {
+      const queued = state.queue.shift()
+      if (queued) {
+        await queued.after
+        return Response.json(queued.keys)
+      }
       return state.keys ? Response.json(state.keys) : new Response('', { status: 404 })
     }
     if (!request.url.endsWith('/call')) return Response.json(card)
@@ -186,6 +196,32 @@ test('a new genesis is refused, and the error says how to recover', async () => 
     await s.client(new FileKeyRegistryStore(path)).call('refund', {})
     assert.equal(s.state.calls, 4)
   })
+})
+
+test('a late answer from before a rotation is not taken for a rollback', async () => {
+  const { state, client } = setup()
+  let release = () => {}
+  const after = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  state.keys = rotated()
+  state.queue = [{ keys: initial(), after }]
+  const c = client()
+  const slow = c.call('refund', {})
+  const fast = c.call('refund', {})
+  setTimeout(release, 50)
+  await Promise.all([slow, fast])
+  assert.equal(state.calls, 2)
+})
+
+test('one replica that lags behind a rotation is asked again before refusing', async () => {
+  const { state, client } = setup()
+  state.keys = rotated()
+  const c = client()
+  await c.call('refund', {})
+  state.queue = [{ keys: initial() }]
+  await c.call('refund', {})
+  assert.equal(state.calls, 2)
 })
 
 test('a registry that disappears is refused with its own reason', async () => {

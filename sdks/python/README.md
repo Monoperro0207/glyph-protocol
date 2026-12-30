@@ -84,7 +84,8 @@ if registry is None or not verify_key_registry_update(saved_registry, registry):
 ```
 
 A registry extends another when it has the same genesis key and keeps every
-earlier entry and revocation. Only the genesis entry may change its `validFrom`,
+earlier entry and revocation, and no new entry is signed by a key already
+revoked. Only the genesis entry may change its `validFrom`,
 which some servers set again on every start.
 
 ## Compatibility and feature parity
