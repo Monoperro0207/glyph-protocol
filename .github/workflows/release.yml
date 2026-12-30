@@ -14,8 +14,12 @@
 # After that, this workflow publishes every subsequent release with no
 # npm token stored in GitHub — auth is short-lived OIDC.
 #
-# After the release, two attestation jobs run:
-#   1. `attestations-core` (required post-publish status): generates SBOM +
+# After the release, `sbom` generates a CycloneDX SBOM per published package
+# with a read-only token, because cdxgen and its dependency tree are third-party
+# code. It hands the files over as an artifact to two attestation jobs, which
+# hold the OIDC token, check nothing out and sign tarballs they fetch from npm
+# themselves:
+#   1. `attestations-core` (required post-publish status): uploads SBOM +
 #      cosign for core packages (@glyphp/core, @glyphp/server,
 #      @glyphp/client, @glyphp/conformance). If any core attestation step
 #      fails, the workflow fails after publish so the release is visibly
@@ -34,9 +38,7 @@ on:
 concurrency: release-${{ github.event.workflow_run.head_branch }}
 
 permissions:
-  contents: write
-  pull-requests: write
-  id-token: write
+  contents: read
 
 jobs:
   release:
@@ -44,18 +46,23 @@ jobs:
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_branch == 'main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      id-token: write
     outputs:
       published: ${{ steps.changesets.outputs.published }}
       published_packages: ${{ steps.changesets.outputs.published-packages }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-          cache: pnpm
+          # No `cache: pnpm`: this job can publish, and a cache is writable by
+          # jobs that run with less trust.
 
       - run: pnpm install --frozen-lockfile
 
@@ -64,48 +71,129 @@ jobs:
       # which @changesets/cli 2.x reads as "no published versions", so it tried to
       # republish every unchanged package and failed the release. Revisit the pin
       # only together with a changesets upgrade that handles that output.
-      - run: npm install -g npm@11
+      # The exact version is pinned because this job can publish.
+      - run: npm install -g npm@11.21.3
 
       - id: changesets
-        uses: changesets/action@v2
+        uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
         with:
           version-script: pnpm version-packages
           publish-script: pnpm release
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+  sbom:
+    # Third-party code runs here: no write access and no OIDC token.
+    needs: release
+    if: needs.release.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    # The attestation jobs decide what a missing SBOM means.
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20
+
+      - name: Install cdxgen
+        run: npm install -g @cyclonedx/cdxgen@11.11.0
+
+      - name: Generate SBOMs from the published tarballs
+        env:
+          PUBLISHED: ${{ needs.release.outputs.published_packages }}
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/sboms" "$RUNNER_TEMP/tarballs"
+          cd "$RUNNER_TEMP/tarballs"
+          echo "$PUBLISHED" | jq -c '.[]' | while read -r row; do
+            name=$(echo "$row" | jq -r .name)
+            version=$(echo "$row" | jq -r .version)
+            tag="${name}@${version}"
+
+            echo "::group::$tag"
+            tarball=$(node "$GITHUB_WORKSPACE/scripts/npm-pack-retry.mjs" "$name@$version") || {
+              echo "::warning::npm pack failed for $tag"
+              echo "::endgroup::"
+              continue
+            }
+            extracted=$(mktemp -d)
+            tar -xzf "$tarball" -C "$extracted" || {
+              echo "::warning::extract failed for $tag"
+              echo "::endgroup::"
+              continue
+            }
+            sbom="$RUNNER_TEMP/sboms/${tarball%.tgz}.cdx.sbom.json"
+            cdxgen -t npm -o "$sbom" "$extracted/package" || {
+              echo "::warning::cdxgen failed for $tag"
+              rm -f "$sbom"
+            }
+            echo "::endgroup::"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sboms
+          path: ${{ runner.temp }}/sboms/
+          if-no-files-found: warn
+          overwrite: true
+
   attestations-core:
     # Required post-publish status for core packages. Npm publish has already
     # completed, so a failure cannot roll back packages, but it fails the
     # workflow and visibly marks the release as missing core attestations.
-    needs: release
-    if: needs.release.outputs.published == 'true'
+    needs: [release, sbom]
+    # Runs even if `sbom` failed, so the tarballs still get signed.
+    if: >-
+      !cancelled() &&
+      needs.release.result == 'success' &&
+      needs.release.outputs.published == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 20
 
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
 
-      - name: Install cdxgen
-        run: npm install -g @cyclonedx/cdxgen@^11
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        # A missing artifact is reported per package below.
+        continue-on-error: true
+        with:
+          name: sboms
+          path: ${{ runner.temp }}/sboms
 
-      - name: Generate SBOM and cosign for core packages
+      - name: Generate cosign bundles and upload with the SBOMs for core packages
         id: core-attest
         env:
           PUBLISHED: ${{ needs.release.outputs.published_packages }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           CORE_PACKAGES: '["@glyphp/core","@glyphp/server","@glyphp/client","@glyphp/conformance"]'
         run: |
           set -uo pipefail
           mkdir -p .attest-core
           cd .attest-core
           failed=0
+          # `npm publish` returns before the registry serves the new version, so
+          # retry. Inline: this job checks nothing out (see npm-pack-retry.mjs).
+          pack_with_retry() {
+            local attempt
+            for attempt in $(seq 1 20); do
+              npm pack "$1" --silent --ignore-scripts && return 0
+              [ "$attempt" -eq 20 ] && break
+              echo "npm pack $1: not available yet (attempt $attempt/20), retrying in 30s" >&2
+              sleep 30
+            done
+            echo "npm pack $1: failed after 20 attempts" >&2
+            return 1
+          }
           # Feed the loop from a here-string, not a pipe: a `while` at the end
           # of a pipeline runs in a subshell, so `failed=1` would never reach
           # the exit check below and this required job could not fail.
@@ -119,25 +207,22 @@ jobs:
 
             echo "::group::$tag (core)"
 
-            tarball=$(node "$GITHUB_WORKSPACE/scripts/npm-pack-retry.mjs" "$name@$version") || {
+            tarball=$(pack_with_retry "$name@$version") || {
               echo "::error::npm pack failed for core package $tag"
               failed=1
               echo "::endgroup::"
               continue
             }
 
-            extracted=$(mktemp -d)
-            tar -xzf "$tarball" -C "$extracted" || {
-              echo "::error::extract failed for core package $tag"
-              failed=1
-              echo "::endgroup::"
-              continue
-            }
+            # The file name comes from our own tarball, never from the artifact.
             sbom="${tarball%.tgz}.cdx.sbom.json"
-            cdxgen -t npm -o "$sbom" "$extracted/package" || {
-              echo "::error::cdxgen failed for core package $tag"
+            downloaded="$RUNNER_TEMP/sboms/$sbom"
+            if [ -f "$downloaded" ] && [ ! -L "$downloaded" ]; then
+              cp "$downloaded" "$sbom"
+            else
+              echo "::error::no SBOM for core package $tag"
               failed=1
-            }
+            fi
 
             bundle="${tarball%.tgz}.cosign.bundle"
             cosign sign-blob --yes --bundle "$bundle" "$tarball" || {
@@ -171,34 +256,52 @@ jobs:
   attestations-rest:
     # Best-effort attestation for all other (non-core) packages.
     # continue-on-error: true — never blocks the workflow.
-    needs: release
-    if: needs.release.outputs.published == 'true'
+    needs: [release, sbom]
+    if: >-
+      !cancelled() &&
+      needs.release.result == 'success' &&
+      needs.release.outputs.published == 'true'
     runs-on: ubuntu-latest
     continue-on-error: true
     permissions:
       contents: write
       id-token: write
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 20
 
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
 
-      - name: Install cdxgen
-        run: npm install -g @cyclonedx/cdxgen@^11
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: sboms
+          path: ${{ runner.temp }}/sboms
 
-      - name: Generate SBOM and cosign for non-core packages
+      - name: Generate cosign bundles and upload with the SBOMs for non-core packages
         env:
           PUBLISHED: ${{ needs.release.outputs.published_packages }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           CORE_PACKAGES: '["@glyphp/core","@glyphp/server","@glyphp/client","@glyphp/conformance"]'
         run: |
           set -uo pipefail
           mkdir -p .attest-rest
           cd .attest-rest
+          # `npm publish` returns before the registry serves the new version, so
+          # retry. Inline: this job checks nothing out (see npm-pack-retry.mjs).
+          pack_with_retry() {
+            local attempt
+            for attempt in $(seq 1 20); do
+              npm pack "$1" --silent --ignore-scripts && return 0
+              [ "$attempt" -eq 20 ] && break
+              echo "npm pack $1: not available yet (attempt $attempt/20), retrying in 30s" >&2
+              sleep 30
+            done
+            echo "npm pack $1: failed after 20 attempts" >&2
+            return 1
+          }
           echo "$PUBLISHED" | jq -c '.[]' | while read -r row; do
             name=$(echo "$row" | jq -r .name)
             matches=$(echo "$CORE_PACKAGES" | jq -r --arg n "$name" '.[] | select(. == $n)')
@@ -207,16 +310,18 @@ jobs:
             tag="${name}@${version}"
 
             echo "::group::$tag"
-            tarball=$(node "$GITHUB_WORKSPACE/scripts/npm-pack-retry.mjs" "$name@$version") || {
+            tarball=$(pack_with_retry "$name@$version") || {
               echo "::warning::npm pack failed for $tag"
               echo "::endgroup::"
               continue
             }
-            extracted=$(mktemp -d)
-            tar -xzf "$tarball" -C "$extracted"
             sbom="${tarball%.tgz}.cdx.sbom.json"
-            cdxgen -t npm -o "$sbom" "$extracted/package" \
-              || echo "::warning::cdxgen failed for $tag"
+            downloaded="$RUNNER_TEMP/sboms/$sbom"
+            if [ -f "$downloaded" ] && [ ! -L "$downloaded" ]; then
+              cp "$downloaded" "$sbom"
+            else
+              echo "::warning::no SBOM for $tag"
+            fi
             bundle="${tarball%.tgz}.cosign.bundle"
             cosign sign-blob --yes --bundle "$bundle" "$tarball" \
               || echo "::warning::cosign failed for $tag"
