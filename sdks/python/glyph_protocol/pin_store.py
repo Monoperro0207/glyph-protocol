@@ -6,7 +6,7 @@ import os
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Optional, Protocol
 
 
 @dataclass
@@ -38,6 +38,14 @@ class Pin:
             revoked_at=d.get("revokedAt"),
             revoke_reason=d.get("revokeReason"),
         )
+
+
+class PinStore(Protocol):
+    """What `Client` needs from a pin store."""
+
+    def get(self, tool_name: str) -> Optional[Pin]: ...
+
+    def put(self, pin: Pin) -> None: ...
 
 
 class MemoryPinStore:
