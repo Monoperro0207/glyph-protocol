@@ -12,6 +12,7 @@
 /** A pending confirmation ticket awaiting its single-use consumption. */
 export interface PendingConfirmation {
   glyphName: string
+  /** Opaque commitment to the input as it was sent and to the caller that sent it. */
   inputHash: string
   /** Epoch milliseconds after which the ticket is invalid. */
   expiresAt: number
@@ -85,11 +86,11 @@ export interface RateLimitStore {
 }
 
 /**
- * Cache for opt-in call deduplication (idempotency). Keyed by
- * `glyphName + clientCallId + inputHash`, so a retry with the same
+ * Cache for opt-in call deduplication (idempotency). The key is an opaque hash
+ * of the glyph name, client callId, input and caller, so a retry with the same
  * idempotency key and identical input replays the recorded response, while
- * the same key with different input executes normally (it is a different
- * request, not a retry).
+ * the same key with different input, or from another caller, executes normally
+ * (it is a different request, not a retry).
  */
 export interface DedupeStore {
   /** Returns the recorded response JSON for `key`, if unexpired. */
