@@ -13,7 +13,7 @@ Wire protocol stays `1.0`. Card ids, hashes and signatures are unchanged.
 - **Changed tools are not called** ([`spec/update-governance.md` §6.1](spec/update-governance.md#61-resilient-updates-and-autonomous-promotion)). `resilientUpdates` parks the new card and refuses the call. It used to send it, which ran the unapproved version.
 - **Key registries have exactly one genesis** ([RFC-0001 §3](spec/rfcs/RFC-0001-key-registry.md#3-verification)). Every entry must chain back to it, fingerprints are unique, and a revocation applies whatever the evaluation time. A registry that already followed RFC-0001 is unaffected.
 - **Error schema.** `glyph-error.schema.json` adds `GLYPH_CHANGED` and three codes servers already returned: `CONFIRMATION_BACKLOG_FULL`, `INSUFFICIENT_SCOPE` and `PAYLOAD_TOO_LARGE`.
-- **SDK releases.** Python `1.4.0` is the first Python release with the key registry rules above. `verify_key_registry()` takes an optional `genesis_fingerprint`, and `resolve_key()` takes an optional `at` and can now also return `expired` and `not-yet-valid`. A key past its `validUntil`, reported as `retired` until 1.3.0, is now `expired`.
+- **SDK releases.** Python `1.4.0` is the first Python release with the key registry rules above. `verify_key_registry()` takes an optional `genesis_fingerprint`, and `resolve_key()` takes an optional `at` and can now also return `expired` and `not-yet-valid`. A key past its `validUntil`, reported as `retired` until 1.3.0, is now `expired`. Go `v1.2.0` is the first Go release with the same rules: it adds `VerifyKeyRegistryWithGenesis()` and `ResolveKeyAt()`, and `ResolveKey()` can return the same new statuses.
 
 ## 1.0 — 2026-12-21 update: the Go SDK hashes U+2028 and U+2029 as JCS requires
 

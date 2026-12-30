@@ -29,6 +29,37 @@ if ok, _ := glyphprotocol.VerifyGlyph(card); !ok {
 }
 ```
 
+## Verify a key registry
+
+A server can publish its signing keys at `GET /keys`. Verify the registry
+against a pinned genesis fingerprint, then look up the key that signed the card:
+
+```go
+registry, err := client.GetKeyRegistry(context.Background())
+if err != nil {
+    panic(err)
+}
+if registry == nil {
+    panic("server publishes no key registry")
+}
+if ok, _ := glyphprotocol.VerifyKeyRegistryWithGenesis(registry, genesisFingerprint); !ok {
+    panic("key registry did not verify")
+}
+publicKey, _ := card["publicKey"].(string)
+if result := glyphprotocol.ResolveKey(registry, publicKey); result.Status != "active" {
+    panic("key is " + result.Status)
+}
+```
+
+`genesisFingerprint` must come from an independent source, such as your own
+configuration or a channel the server does not control. A registry served by
+the same server does not protect you against someone who controls that server.
+`VerifyKeyRegistry` checks the chain without a pin.
+
+`ResolveKey` evaluates the current time and does not verify the registry. Use
+`ResolveKeyAt` to evaluate another moment, such as a receipt timestamp, where
+`retired` means the key was still within its validity window.
+
 ## Compatibility and feature parity
 
 The Go SDK is tested against the canonical test vectors in
