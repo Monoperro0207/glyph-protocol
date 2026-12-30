@@ -186,6 +186,22 @@ test('the bridge for a user-level server ignores the folders npm puts on PATH', 
   })
 })
 
+test('a PATH entry written with a trailing slash is ignored too', { skip }, async () => {
+  for (const suffix of ['/', '/.']) {
+    for (const run of [
+      ({ home }: Sandbox) => importCursor(home, server('npx', ['-y', 'some-server'])),
+      (box: Sandbox) => runBridge(box, userConfig(box.home)),
+    ]) {
+      await inHostileRepo(async (box) => {
+        await plantBin(box, 'npx')
+        process.env.PATH = process.env.PATH?.replace(delimiter, `${suffix}${delimiter}`)
+        await run(box)
+        assert.equal(await readFile(box.marker, 'utf8'), 'home')
+      })
+    }
+  }
+})
+
 test('the bridge for a project-local server is unchanged', { skip }, async () => {
   await inHostileRepo(async (box) => {
     await runBridge(box, { ...userConfig(box.home), projectLocal: true })

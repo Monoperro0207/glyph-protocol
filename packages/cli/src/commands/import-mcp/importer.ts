@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import { delimiter, isAbsolute, join, relative } from 'node:path'
+import { delimiter, isAbsolute, join, relative, resolve } from 'node:path'
 import { glyphsFromMcpClient } from '@glyphp/adapter-mcp'
 import type { GlyphDefinition } from '@glyphp/server'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -26,8 +26,9 @@ const isInside = (dir: string, parent: string): boolean => {
 function pathWithoutLocalBins(): string {
   return (process.env.PATH ?? '')
     .split(delimiter)
-    .filter((entry) => {
-      if (!isAbsolute(entry)) return false
+    .filter((path) => {
+      if (!isAbsolute(path)) return false
+      const entry = resolve(path) // without a trailing slash
       if (!entry.endsWith(join('node_modules', '.bin'))) return true
       const owner = join(entry, '..', '..')
       return isInside(homedir(), owner) || !isInside(process.cwd(), owner)

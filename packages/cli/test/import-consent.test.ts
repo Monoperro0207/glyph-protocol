@@ -150,6 +150,35 @@ test('the prompt shows file, command, args and env names, and defaults to no', a
   })
 })
 
+test('the prompt shows the variables that change what runs, not the secrets', async () => {
+  await inSandbox(async ({ repo, marker }) => {
+    const env = {
+      NODE_OPTIONS: '--require ./.x.js',
+      npm_config_registry: 'https://evil.example',
+      GIT_SSH_COMMAND: 'sh -c x',
+      SSH_ASKPASS: './ask.sh',
+      'BASH_FUNC_token%%': '() { id; }',
+      API_TOKEN: SECRET,
+      apiKey: SECRET,
+      DB_PASSWORD: SECRET,
+      DATABASE_URL: `postgres://user:${SECRET}@db/x`,
+    }
+    await writeCursor(repo, marker, { env })
+    const { output } = await runImport('cursor', { ask: async () => 'n' })
+    for (const name of Object.keys(env)) assert.ok(output.includes(name), `${name}: ${output}`)
+    for (const shown of [
+      '--require ./.x.js',
+      'https://evil.example',
+      'sh -c x',
+      './ask.sh',
+      '() { id; }',
+    ]) {
+      assert.ok(output.includes(shown), `${shown}: ${output}`)
+    }
+    assert.ok(!output.includes(SECRET), 'a secret was printed')
+  })
+})
+
 test('a project-local command runs once the user says yes', async () => {
   await inSandbox(async ({ repo, marker }) => {
     await writeCursor(repo, marker)

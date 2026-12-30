@@ -8,10 +8,26 @@ export type Ask = (question: string) => Promise<string>
 const quoted = (value: string): string => safeText(JSON.stringify(value))
 
 /**
+ * One variable for the prompt. Its value is shown, since many of them decide
+ * what runs (`NODE_OPTIONS`, `npm_config_registry`, `GIT_SSH_COMMAND`...),
+ * unless its name or a URL with credentials says it is a secret. Names with
+ * other characters are always shown: bash runs `BASH_FUNC_x%%` as code.
+ */
+function variable([name, value]: [string, string]): string {
+  const secret =
+    /^\w+$/.test(name) &&
+    /token|secret|passw(or)?d|credential|(api|private|access)_?key|(^|_)(key|pass|pwd|auth)$/i.test(
+      name,
+    )
+  const hidden = secret || /:\/\/[^/\s]*@/.test(value)
+  return `${safeText(name)}=${hidden ? '(hidden)' : quoted(value)}`
+}
+
+/**
  * Shows the command an import is about to run and, when it comes from a config
  * file in the current directory, requires the user's consent for it: that file
  * belongs to whoever wrote the repository. Throws when the command must not
- * run. Environment variables are shown by name only.
+ * run. Secrets in environment variables are not printed.
  */
 export async function requireConsent(
   config: McpServerConfig,
@@ -33,7 +49,7 @@ export async function requireConsent(
       `  file:    ${safeText(config.configFile)}`,
       `  command: ${quoted(command)}`,
       `  args:    ${args.map(quoted).join(' ') || '(none)'}`,
-      `  env:     ${Object.keys(env).map(safeText).join(', ') || '(none)'} (names only)`,
+      `  env:     ${Object.entries(env).map(variable).join('\n           ') || '(none)'}`,
     ].join('\n'),
   )
   if (allowProjectServers) return

@@ -177,7 +177,9 @@ test('emitServerProject writes server.ts, package.json, .env.example and README'
 
     const pkg = JSON.parse(await readFile(join(tmp, 'package.json'), 'utf8'))
     assert.match(pkg.name, /glyph-bridge-fs-test/)
-    assert.ok(pkg.dependencies['@glyphp/adapter-mcp'])
+    // A range written here goes stale: `^1` kept bridges on versions without fixes.
+    assert.equal(pkg.dependencies['@glyphp/adapter-mcp'], 'latest')
+    assert.equal(pkg.dependencies['@glyphp/server'], 'latest')
 
     const env = await readFile(join(tmp, '.env.example'), 'utf8')
     assert.match(env, /^NEEDS_TOKEN=$/m)

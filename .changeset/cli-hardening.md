@@ -7,7 +7,8 @@ Harden `glyph import mcp` and private key handling.
 `glyph import mcp` ran the commands in `./.cursor/mcp.json` and
 `./.codex/config.toml`, files that belong to whoever wrote the repository you are
 in. Each of those commands is now shown and runs only with your consent (default
-no). **Scripts that import project-local servers without a terminal must add
+no). The prompt shows the environment variables too, with secrets hidden.
+**Scripts that import project-local servers without a terminal must add
 `--allow-project-servers`**; otherwise those servers are skipped. Configs in your
 home directory need no consent.
 
@@ -17,7 +18,8 @@ both during the import and in the generated bridge. Before, a repository could
 supply them: `npx some-server` ran the copy in its `node_modules`. A server
 whose command or arguments hold a relative path (`.`, `./data`, `--root=../x`)
 is now skipped, since it would point into your home directory: use an absolute
-path. Bridges generated earlier are not changed by upgrading: re-run the import.
+path. Bridges generated earlier are not changed by upgrading: re-run the import. New
+ones ask npm for the `latest` server and adapter instead of a fixed `^1` range.
 
 **`glyph keys init` no longer replaces an existing registry** and its key
 history unless you pass `--force`.

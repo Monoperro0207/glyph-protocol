@@ -130,7 +130,7 @@ function renderServerTs(config: McpServerConfig, port: number): string {
   const userConfig = isUserConfig(config)
   const userImports = userConfig
     ? `import { homedir } from 'node:os'
-import { delimiter, isAbsolute, join, relative } from 'node:path'
+import { delimiter, isAbsolute, join, relative, resolve } from 'node:path'
 `
     : ''
   const userPath = userConfig
@@ -143,8 +143,9 @@ const isInside = (dir: string, parent: string) => {
 }
 const PATH = (process.env.PATH ?? '')
   .split(delimiter)
-  .filter((entry) => {
-    if (!isAbsolute(entry)) return false
+  .filter((path) => {
+    if (!isAbsolute(path)) return false
+    const entry = resolve(path) // without a trailing slash
     if (!entry.endsWith(join('node_modules', '.bin'))) return true
     const owner = join(entry, '..', '..')
     return isInside(homedir(), owner) || !isInside(process.cwd(), owner)
@@ -225,8 +226,9 @@ function renderPackageJson(config: McpServerConfig): string {
         dev: hasEnv ? 'tsx --env-file=.env server.ts' : 'tsx server.ts',
       },
       dependencies: {
-        '@glyphp/adapter-mcp': '^1.2.0',
-        '@glyphp/server': '^1.5.0',
+        // Not a range written here, which goes stale and misses fixes.
+        '@glyphp/adapter-mcp': 'latest',
+        '@glyphp/server': 'latest',
         '@modelcontextprotocol/sdk': '^1.0.0',
       },
       devDependencies: {
