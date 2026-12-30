@@ -16,7 +16,7 @@ const client = {
     return lexicon
   },
   async getCard(name: string) {
-    return { name, intent: name, input: { type: 'object' } }
+    return { name, intent: name, input: { type: 'object' }, signature: 'verified by the client' }
   },
 }
 

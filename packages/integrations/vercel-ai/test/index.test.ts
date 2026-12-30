@@ -63,6 +63,7 @@ function makeRichClient(
     async getCard(_name: string, _depth?: string) {
       return {
         id: 'a',
+        signature: 'verified by the real client',
         name: 'send',
         intent: 'Send a message',
         input: opts.cardInput ?? {

@@ -162,3 +162,24 @@ test('card ids do not change', () => {
     ],
   )
 })
+
+test('a required readOnly member is only required in responses', () => {
+  const example = { id: 'x', required: ['id'], properties: { id: { readOnly: true } } }
+  const schema = validatorFor(
+    jsonBody({
+      allOf: [
+        {
+          type: 'object',
+          required: ['id', 'kind'],
+          properties: { id: { type: 'string', readOnly: true }, kind: { type: 'string' } },
+        },
+        { type: 'object', properties: { name: { type: 'string' }, copy: { enum: [example] } } },
+      ],
+    }),
+  )
+  assert.equal(schema.safeParse({ body: { kind: 'a', name: 'x' } }).success, true)
+  assert.equal(schema.safeParse({ body: { name: 'x' } }).success, false)
+  assert.equal(schema.safeParse({ body: { kind: 'a', id: 1 } }).success, false)
+  // Values are data, even when they look like a schema.
+  assert.equal(schema.safeParse({ body: { kind: 'a', copy: example } }).success, true)
+})

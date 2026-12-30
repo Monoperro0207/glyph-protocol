@@ -206,7 +206,7 @@ export function glyphsFromOpenApi(
         inputSchema:
           inputValidation === 'basic'
             ? buildZodInput(op, doc)
-            : signedInputValidator(card.name, card.input, buildZodInput(op, doc)),
+            : signedInputValidator(card.name, optionalReadOnly(card.input), buildZodInput(op, doc)),
         outputSchema:
           outputValidation === 'schema' &&
           outputSchemaJson &&
@@ -289,6 +289,32 @@ function buildInputSchema(op: Operation, doc: OpenApiDoc): JsonSchema {
     if (op.requestBody?.required) required.push('body')
   }
   return { type: 'object', properties, required }
+}
+
+/** Keywords whose value is data, even when it looks like a schema. */
+const DATA_KEYWORDS = new Set(['const', 'enum', 'default', 'example', 'examples'])
+
+/**
+ * A copy of an input schema without its `readOnly` members in `required`: in
+ * OpenAPI they are required in responses only, so a request may leave them out.
+ */
+function optionalReadOnly(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(optionalReadOnly)
+  if (schema === null || typeof schema !== 'object') return schema
+  const out: Record<string, unknown> = Object.fromEntries(
+    Object.entries(schema).map(([key, value]) => [
+      key,
+      DATA_KEYWORDS.has(key) ? value : optionalReadOnly(value),
+    ]),
+  )
+  const { properties, required } = out
+  if (Array.isArray(required) && properties !== null && typeof properties === 'object') {
+    out.required = required.filter((name) => {
+      const member = Object.getOwnPropertyDescriptor(properties, String(name))?.value
+      return (member as { readOnly?: unknown } | undefined)?.readOnly !== true
+    })
+  }
+  return out
 }
 
 function buildOutputSchema(op: Operation, doc: OpenApiDoc): JsonSchema {

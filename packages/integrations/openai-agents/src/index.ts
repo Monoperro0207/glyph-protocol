@@ -66,6 +66,8 @@ async function buildTool(
   let parameters: unknown = { type: 'object', properties: {} }
   try {
     card = await client.getCard(entry.name, 'rich')
+    // getCard() returns an unsigned card, which anyone on the way can write.
+    if (!card.signature) throw new Error('The card is not signed.')
     if (card.input) parameters = sanitizeToolSchema(card.input)
   } catch (err) {
     console.warn(

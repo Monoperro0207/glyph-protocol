@@ -67,6 +67,8 @@ async function buildTool(
   let parameters: LlamaIndexGlyphTool['parameters']
   try {
     card = await client.getCard(entry.name, 'rich')
+    // getCard() returns an unsigned card, which anyone on the way can write.
+    if (!card.signature) throw new Error('The card is not signed.')
     parameters = mapToObjectSchema(sanitizeToolSchema(card.input))
   } catch (err) {
     console.warn(

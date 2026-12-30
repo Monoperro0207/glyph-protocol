@@ -175,3 +175,66 @@ test('ordinary patterns and formats stay valid on a large value', () => {
   }))
   assert.equal(accepts(schema, rows), true)
 })
+
+// --- work that grows without any regular expression ---
+
+test('comparing many unique objects is stopped as well', () => {
+  const schema = { type: 'array', items: { type: 'object' }, uniqueItems: true }
+  const value = Array.from({ length: 20_000 }, (_, i) => ({ i }))
+  const { result, elapsed } = timed(schema, value)
+  assert.equal(result.success, false)
+  assert.ok(elapsed < 3000, `took ${elapsed} ms`)
+})
+
+test('a chain of references that doubles at every level is stopped', () => {
+  const $defs: Record<string, unknown> = { d30: { type: 'string' } }
+  for (let i = 0; i < 30; i++) {
+    $defs[`d${i}`] = { allOf: [{ $ref: `#/$defs/d${i + 1}` }, { $ref: `#/$defs/d${i + 1}` }] }
+  }
+  const { result, elapsed } = timed({ $ref: '#/$defs/d0', $defs }, 'a')
+  assert.equal(result.success, false)
+  assert.ok(elapsed < 3000, `took ${elapsed} ms`)
+})
+
+test('many references to one large definition do not multiply the generated code', () => {
+  const names = (count: number, value: unknown) =>
+    Object.fromEntries(Array.from({ length: count }, (_, i) => [`p${i}`, value]))
+  const big = object(names(200, { type: 'string', maxLength: 5 }))
+  const one = object(names(1, { $ref: '#/$defs/big' }), { $defs: { big } })
+  const many = object(names(200, { $ref: '#/$defs/big' }), { $defs: { big } })
+  const time = (schema: unknown) => {
+    const started = performance.now()
+    compileJsonSchema(schema)
+    return performance.now() - started
+  }
+  time(one)
+  assert.ok(time(many) < 20 * time(one) + 200)
+  assert.equal(accepts(many, { p199: { p0: 'a' } }), true)
+  assert.equal(accepts(many, { p199: { p0: 1 } }), false)
+})
+
+// --- dialects ---
+
+test('a draft-03 schema is refused, not compiled without its constraints', () => {
+  const $schema = 'http://json-schema.org/draft-03/schema#'
+  assert.throws(
+    () => compileJsonSchema({ $schema, properties: { a: { type: 'string', required: true } } }),
+    /SCHEMA_COMPILATION_FAILED.*draft-03/,
+  )
+})
+
+test('tuples written with an array of items keep their meaning', () => {
+  const tuple = { type: 'array', items: [{ type: 'number' }, { type: 'string' }] }
+  for (const $schema of [
+    undefined,
+    'https://json-schema.org/draft/2019-09/schema',
+    'http://json-schema.org/draft-07/schema#',
+  ]) {
+    const open = { $schema, ...tuple }
+    assert.equal(accepts(open, [1, 'a', true]), true, $schema)
+    assert.equal(accepts(open, ['a', 1]), false, $schema)
+    const closed = { $schema, ...tuple, additionalItems: false }
+    assert.equal(accepts(closed, [1, 'a']), true, $schema)
+    assert.equal(accepts(closed, [1, 'a', true]), false, $schema)
+  }
+})

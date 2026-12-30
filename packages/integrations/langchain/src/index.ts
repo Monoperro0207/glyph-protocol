@@ -74,6 +74,8 @@ async function buildTool(
   let schema: unknown = {}
   try {
     card = await client.getCard(entry.name, 'rich')
+    // getCard() returns an unsigned card, which anyone on the way can write.
+    if (!card.signature) throw new Error('The card is not signed.')
     if (card.input) schema = sanitizeToolSchema(card.input)
   } catch (err) {
     console.warn(
