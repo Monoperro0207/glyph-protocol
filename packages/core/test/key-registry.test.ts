@@ -3,10 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import type { KeyRegistry } from '@glyphp/types'
+import type { KeyEntry, KeyRegistry } from '@glyphp/types'
+import * as ed from '@noble/ed25519'
 import {
   buildKeyEntry,
   buildKeyRegistry,
+  canonicalHash,
   FileKeyRegistry,
   fingerprintKey,
   generateKeyPair,
@@ -444,4 +446,193 @@ test('HttpKeyRegistry uses global fetch when fetchImpl is not provided', () => {
   // But creating the instance exercises the ?? operator.
   const client = new HttpKeyRegistry('http://example.test')
   assert.ok(client)
+})
+
+// ---- chain of trust back to a single genesis (RFC-0001 §3) ------------------
+
+const T0 = '2026-01-01T00:00:00.000Z'
+const T1 = '2026-06-01T00:00:00.000Z'
+
+/** Genesis A (retired) followed by B, authorised by A and active. */
+function rotatedRegistry() {
+  const a = generateKeyPair()
+  const b = generateKeyPair()
+  const entryA = { ...buildKeyEntry(a.publicKey, T0), validUntil: T1 }
+  const entryB = buildKeyEntry(b.publicKey, T1, {
+    fingerprint: entryA.fingerprint,
+    privateKey: a.privateKey,
+  })
+  const sign = (entries: KeyEntry[]) =>
+    buildKeyRegistry({ serverId: 'acme.test', entries, activePrivateKey: b.privateKey })
+  return { a, b, entryA, entryB, sign, registry: sign([entryA, entryB]) }
+}
+
+const fetchOf = (body: unknown) =>
+  (async () => ({ ok: true, status: 200, statusText: 'OK', json: async () => body })) as any
+
+test('verifyKeyRegistry rejects a second entry without signedBy', () => {
+  const { entryA } = rotatedRegistry()
+  const rogue = generateKeyPair()
+  const registry = buildKeyRegistry({
+    serverId: 'acme.test',
+    entries: [entryA, buildKeyEntry(rogue.publicKey, T1)],
+    activePrivateKey: rogue.privateKey,
+  })
+  assert.equal(verifyKeyRegistry(registry), false)
+})
+
+test('verifyKeyRegistry rejects duplicate fingerprints', () => {
+  const { entryA, entryB, sign } = rotatedRegistry()
+  assert.equal(verifyKeyRegistry(sign([entryA, entryB, entryB])), false)
+  assert.equal(verifyKeyRegistry(sign([entryA, { ...entryA }, entryB])), false)
+})
+
+test('verifyKeyRegistry rejects a self-signed entry', () => {
+  const { entryA, entryB, sign } = rotatedRegistry()
+  const c = generateKeyPair()
+  const self = buildKeyEntry(c.publicKey, T1, {
+    fingerprint: fingerprintKey(c.publicKey),
+    privateKey: c.privateKey,
+  })
+  assert.equal(verifyKeyRegistry(sign([entryA, self, entryB])), false)
+})
+
+test('verifyKeyRegistry rejects a signedBy cycle that never reaches the genesis', () => {
+  const { entryA } = rotatedRegistry()
+  const c = generateKeyPair()
+  const d = generateKeyPair()
+  const entryC = buildKeyEntry(c.publicKey, T1, {
+    fingerprint: fingerprintKey(d.publicKey),
+    privateKey: d.privateKey,
+  })
+  const entryD = buildKeyEntry(d.publicKey, T1, {
+    fingerprint: fingerprintKey(c.publicKey),
+    privateKey: c.privateKey,
+  })
+  const registry = buildKeyRegistry({
+    serverId: 'acme.test',
+    entries: [entryA, entryC, entryD],
+    activePrivateKey: d.privateKey,
+  })
+  assert.equal(verifyKeyRegistry(registry), false)
+})
+
+test('verifyKeyRegistry rejects a registry with no genesis or no keys', () => {
+  const { entryB, sign } = rotatedRegistry()
+  assert.equal(verifyKeyRegistry(sign([entryB])), false)
+  const { registry } = genesisRegistry()
+  assert.equal(verifyKeyRegistry({ ...registry, keys: [] }), false)
+})
+
+test('verifyKeyRegistry does not require the genesis to be listed first', () => {
+  const { entryA, entryB, sign } = rotatedRegistry()
+  assert.equal(verifyKeyRegistry(sign([entryB, entryA])), true)
+})
+
+test('a successor of a key revoked after rotation keeps verifying', () => {
+  const { entryA, entryB, sign } = rotatedRegistry()
+  const revoked = { ...entryA, revokedAt: T1, revocationReason: 'compromise' }
+  assert.equal(verifyKeyRegistry(sign([revoked, entryB])), true)
+})
+
+test('verifyKeyRegistry returns false, without throwing, on malformed input', () => {
+  const { registry, entryA, entryB, sign } = rotatedRegistry()
+  const { serverId: _serverId, ...noServerId } = registry
+  const { validFrom: _validFrom, ...noValidFrom } = entryA
+  const cases: unknown[] = [
+    null,
+    {},
+    { ...registry, keys: undefined },
+    { ...registry, keys: [null] },
+    { ...registry, signature: undefined },
+    { ...registry, signature: 'zz' },
+    { ...registry, signature: 'deadbeef' },
+    { ...registry, signature: `${registry.signature}zz` },
+    sign([entryA, { ...entryB, signature: 'not-hex' }]),
+    sign([entryA, { ...entryB, signature: 'ab' }]),
+    sign([entryA, { ...entryB, signature: `${entryB.signature}zz` }]),
+    { ...registry, keys: [{ ...entryA, publicKey: undefined }, entryB] },
+    sign([noValidFrom as KeyEntry, entryB]),
+    noServerId,
+  ]
+  for (const [i, value] of cases.entries()) {
+    assert.equal(verifyKeyRegistry(value as KeyRegistry), false, `case ${i}`)
+  }
+})
+
+test('verifyKeyRegistry can pin the genesis fingerprint', () => {
+  const { registry, entryA, entryB } = rotatedRegistry()
+  assert.equal(verifyKeyRegistry(registry, { genesisFingerprint: entryA.fingerprint }), true)
+  assert.equal(verifyKeyRegistry(registry, { genesisFingerprint: entryB.fingerprint }), false)
+  assert.equal(verifyKeyRegistry(registry, { genesisFingerprint: '' }), false)
+})
+
+test('HttpKeyRegistry passes the pinned genesis fingerprint to verification', async () => {
+  const { registry, entryA } = rotatedRegistry()
+  const pinned = new HttpKeyRegistry('http://example.test', {
+    genesisFingerprint: entryA.fingerprint,
+    fetchImpl: fetchOf(registry),
+  })
+  assert.equal((await pinned.registry()).active, registry.active)
+
+  const other = new HttpKeyRegistry('http://example.test', {
+    genesisFingerprint: '00'.repeat(32),
+    fetchImpl: fetchOf(registry),
+  })
+  await assert.rejects(() => other.registry(), /signature verification failed/)
+})
+
+test('resolveKey reports revoked whatever the evaluation time', () => {
+  const { a, entryA, entryB, sign } = rotatedRegistry()
+  const at = new Date('2026-03-01T00:00:00Z')
+  for (const revokedAt of [T1, '2999-01-01T00:00:00Z', 'not-a-date', '']) {
+    const registry = sign([{ ...entryA, revokedAt }, entryB])
+    assert.equal(resolveKey(registry, a.publicKey, at).status, 'revoked', revokedAt)
+    assert.equal(resolveKey(registry, a.publicKey, new Date('x')).status, 'revoked', revokedAt)
+  }
+})
+
+test('resolveKey fails closed on unparsable validity timestamps', () => {
+  const { a, entryA, entryB, sign } = rotatedRegistry()
+  const at = new Date('2026-03-01T00:00:00Z')
+  const status = (patch: Partial<KeyEntry>) =>
+    resolveKey(sign([{ ...entryA, ...patch }, entryB]), a.publicKey, at).status
+
+  // "foo 2014" is not RFC 3339, although Date.parse accepts it.
+  for (const bad of ['never', 'foo 2014', '2025-01-01', '']) {
+    assert.equal(status({ validFrom: bad }), 'not-yet-valid', bad)
+    assert.equal(status({ validUntil: bad }), 'expired', bad)
+  }
+  assert.equal(status({ validFrom: '2026-01-01T02:00:00.123456+02:00' }), 'retired')
+})
+
+test('resolveKey never reports active or retired for an invalid evaluation date', () => {
+  const { a, b, registry } = rotatedRegistry()
+  const invalid = new Date('x')
+  assert.equal(resolveKey(registry, a.publicKey, invalid).status, 'not-yet-valid')
+  assert.equal(resolveKey(registry, b.publicKey, invalid).status, 'not-yet-valid')
+})
+
+test('a revoked key written in upper-case hex is still revoked', () => {
+  const { a, entryA, entryB, sign } = rotatedRegistry()
+  const registry = sign([{ ...entryA, revokedAt: T1 }, entryB])
+  assert.equal(resolveKey(registry, a.publicKey.toUpperCase()).status, 'revoked')
+})
+
+test('verifyKeyRegistry rejects a public key that is not lower-case hex', () => {
+  // The same key in another case has another fingerprint, so it could be listed
+  // twice, once revoked and once not.
+  const { publicKey, privateKey } = generateKeyPair()
+  const registry = buildKeyRegistry({
+    serverId: 'acme.test',
+    entries: [buildKeyEntry(publicKey, T0)],
+    activePrivateKey: privateKey,
+  })
+  assert.equal(verifyKeyRegistry(registry), true)
+  const entry = buildKeyEntry(publicKey.toUpperCase(), T0)
+  const { signature: _, ...base } = { ...registry, active: entry.fingerprint, keys: [entry] }
+  const signature = Buffer.from(
+    ed.sign(new TextEncoder().encode(canonicalHash(base)), Buffer.from(privateKey, 'hex')),
+  ).toString('hex')
+  assert.equal(verifyKeyRegistry({ ...base, signature }), false)
 })
