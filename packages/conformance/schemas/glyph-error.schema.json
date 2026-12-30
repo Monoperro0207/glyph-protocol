@@ -16,16 +16,20 @@
           "description": "A stable, machine-readable error code.",
           "enum": [
             "NOT_FOUND",
+            "GLYPH_CHANGED",
             "VALIDATION_FAILED",
             "CONFIRMATION_REQUIRED",
             "INVALID_CONFIRMATION",
+            "CONFIRMATION_BACKLOG_FULL",
             "OUTPUT_VALIDATION_FAILED",
             "HANDLER_ERROR",
             "HANDLER_TIMEOUT",
             "UNAUTHORIZED",
+            "INSUFFICIENT_SCOPE",
             "RATE_LIMITED",
             "PROTOCOL_VERSION_UNSUPPORTED",
             "MALFORMED_JSON",
+            "PAYLOAD_TOO_LARGE",
             "INTERNAL_ERROR",
             "KEY_REVOKED"
           ]

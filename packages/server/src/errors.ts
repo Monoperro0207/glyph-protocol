@@ -4,6 +4,7 @@ import type { Context } from 'hono'
 /** Stable, machine-readable error codes returned by a Glyph server. */
 export type GlyphErrorCode =
   | 'NOT_FOUND'
+  | 'GLYPH_CHANGED'
   | 'VALIDATION_FAILED'
   | 'CONFIRMATION_REQUIRED'
   | 'INVALID_CONFIRMATION'
@@ -19,7 +20,7 @@ export type GlyphErrorCode =
   | 'PAYLOAD_TOO_LARGE'
   | 'INTERNAL_ERROR'
 
-type ErrorStatus = 400 | 401 | 403 | 404 | 413 | 426 | 429 | 500 | 502 | 503 | 504
+type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 426 | 429 | 500 | 502 | 503 | 504
 
 /** Builds a versioned GlyphError response: { error: { code, message, details? } }. */
 export function errorResponse(

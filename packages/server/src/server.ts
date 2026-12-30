@@ -545,9 +545,30 @@ export class GlyphServer {
         input: unknown
         callId?: string
         confirmationToken?: string
+        expectedGlyphId?: string
       }>(c, this.maxBodyBytes)
       const clientCallId = body.callId
       const callId = randomUUID()
+
+      // The caller can name the card it approved, so a tool updated since then
+      // does not run. Checked before the input, which may follow the old
+      // schema, and before anything with an effect: the dedupe replay, the
+      // single-use confirmation token and the handler. Answering before the
+      // scope gate discloses nothing: whoever can reach this route can read
+      // the same id from GET /lexicon and GET /glyphs/:name.
+      const { expectedGlyphId } = body
+      if (expectedGlyphId !== undefined && typeof expectedGlyphId !== 'string') {
+        return errorResponse(c, 400, 'VALIDATION_FAILED', 'expectedGlyphId must be a string')
+      }
+      if (expectedGlyphId !== undefined && expectedGlyphId !== glyph.card.id) {
+        return errorResponse(
+          c,
+          409,
+          'GLYPH_CHANGED',
+          'This glyph is no longer the one the caller expected',
+          { glyph: name, expected: expectedGlyphId, current: glyph.card.id },
+        )
+      }
 
       const parsed = glyph.inputSchema.safeParse(body.input)
       if (!parsed.success) {
