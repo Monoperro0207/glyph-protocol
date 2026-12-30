@@ -554,3 +554,31 @@ def test_a_registry_check_without_pins_judges_the_served_card() -> None:
     client = _client(server, key_registry="server")
     client.call("echo", {})
     assert server.calls[0]["expectedGlyphId"] == server.card["id"]
+
+
+# ---- hostile bodies --------------------------------------------------------
+
+
+@pytest.mark.parametrize("body", [b"<html>", b"[" * 200_000, b'"\xff"', b""])
+def test_a_body_that_is_not_json_is_a_verification_error(body: bytes) -> None:
+    client = Client("http://glyph")
+    client._http = httpx.Client(
+        base_url="http://glyph",
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=body)),
+    )
+    for request in (
+        lambda: client.get_card("echo"),
+        lambda: client.call("echo", {}),
+        lambda: client.get_key_registry(),
+        lambda: client.prepare("echo", {}),
+        lambda: client.lexicon(),
+    ):
+        with pytest.raises(gp.GlyphVerificationError):
+            request()
+
+
+@pytest.mark.parametrize("signature", ["", None, 0])
+def test_a_present_but_empty_signature_is_refused(server: Server, signature: Any) -> None:
+    server.card = {**server.card, "signature": signature}
+    with pytest.raises(gp.GlyphVerificationError):
+        _client(server).get_card("echo")

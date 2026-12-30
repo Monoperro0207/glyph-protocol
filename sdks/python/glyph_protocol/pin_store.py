@@ -4,9 +4,10 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional, Protocol
+from typing import Iterator, Optional, Protocol
 
 
 @dataclass
@@ -23,9 +24,9 @@ class Pin:
             "approvedAt": self.approved_at,
             "card": self.card,
         }
-        if self.revoked_at:
+        if self.revoked_at is not None:
             d["revokedAt"] = self.revoked_at
-        if self.revoke_reason:
+        if self.revoke_reason is not None:
             d["revokeReason"] = self.revoke_reason
         return d
 
@@ -64,8 +65,35 @@ class MemoryPinStore:
         return list(self._pins.values())
 
 
+@contextmanager
+def _exclusive(path: str) -> Iterator[None]:
+    """Holds an exclusive lock on `path`, across threads and processes.
+
+    The operating system releases it if the process dies, so the file stays.
+    """
+    with open(path, "a+b") as f:
+        if os.name == "nt":
+            import msvcrt
+
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)  # type: ignore[attr-defined]
+            try:
+                yield
+            finally:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
+        else:
+            import fcntl
+
+            fcntl.flock(f, fcntl.LOCK_EX)  # released when the file is closed
+            yield
+
+
 class FilePinStore:
-    """JSON-on-disk pin store with atomic writes (write-to-temp + rename)."""
+    """JSON-on-disk pin store with atomic writes (write-to-temp + rename).
+
+    Writers take turns on `<path>.flock`, so none undoes what another recorded.
+    """
 
     def __init__(self, path: str) -> None:
         self.path = path
@@ -84,8 +112,12 @@ class FilePinStore:
         return list(self._load().values())
 
     def put(self, pin: Pin) -> None:
-        pins = self._load()
-        pins[pin.tool_name] = pin
+        with _exclusive(f"{self.path}.flock"):
+            pins = self._load()
+            pins[pin.tool_name] = pin
+            self._save(pins)
+
+    def _save(self, pins: dict[str, Pin]) -> None:
         payload = {"version": 1, "pins": [p.to_dict() for p in pins.values()]}
         dirname = os.path.dirname(self.path) or "."
         fd, tmp = tempfile.mkstemp(dir=dirname, prefix=".pins-", suffix=".json")

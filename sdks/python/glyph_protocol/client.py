@@ -42,6 +42,13 @@ def _glyph_path(name: str, suffix: str = "") -> str:
     return f"/glyphs/{quote(name, safe='')}{suffix}"
 
 
+def _json(res: httpx.Response, subject: str) -> Any:
+    try:
+        return res.json()
+    except (ValueError, RecursionError) as err:  # not JSON, not UTF-8 or nested too deeply
+        raise GlyphVerificationError(subject, "is not valid JSON") from err
+
+
 def _card_verifies(card: Any, name: str, depth: str) -> bool:
     try:
         if card["name"] != name:
@@ -49,7 +56,8 @@ def _card_verifies(card: Any, name: str, depth: str) -> bool:
         # A server strips fields, and the signature, only below `rich`.
         if depth == "rich" and card["id"] != _compute_glyph_id(card):
             return False
-        return not card.get("signature") or verify_glyph(card)
+        # An empty signature is present, and does not verify.
+        return "signature" not in card or verify_glyph(card)
     except Exception:  # untrusted JSON: fail closed on any missing or odd value
         return False
 
@@ -161,7 +169,7 @@ class Client:
     # ---- discovery --------------------------------------------------------
 
     def health(self) -> dict:
-        return self._http.get("/health").json()
+        return _json(self._http.get("/health"), "The /health response")
 
     def handshake(
         self,
@@ -178,12 +186,12 @@ class Client:
         }
         res = self._http.post("/handshake", json=body)
         res.raise_for_status()
-        return res.json()
+        return _json(res, "The /handshake response")
 
     def lexicon(self) -> list[dict]:
         res = self._http.get("/lexicon")
         res.raise_for_status()
-        return res.json()
+        return _json(res, "The /lexicon response")
 
     def get_card(self, name: str, *, depth: str = "rich") -> dict:
         """Fetches a card and checks it is the one asked for.
@@ -194,7 +202,7 @@ class Client:
         """
         res = self._http.get(_glyph_path(name), params={"depth": depth})
         res.raise_for_status()
-        card = res.json()
+        card = _json(res, f'Card "{name}"')
         if not _card_verifies(card, name, depth):
             raise GlyphVerificationError(f'Card "{name}"')
         if card.get("signature"):
@@ -261,7 +269,7 @@ class Client:
             self._registry_fresh_until = time.monotonic() + _NO_REGISTRY_MAX_AGE
             return None
         res.raise_for_status()
-        registry = res.json()
+        registry = _json(res, "Key registry")
         if not verify_key_registry(registry):
             raise GlyphVerificationError("Key registry")
         if self._registry is not None and not verify_key_registry_update(
@@ -304,7 +312,7 @@ class Client:
     def prepare(self, name: str, input: dict) -> dict:
         res = self._http.post(_glyph_path(name, "/prepare"), json={"input": input})
         res.raise_for_status()
-        return res.json()
+        return _json(res, f'The ticket for "{name}"')
 
     def call(
         self,
@@ -317,8 +325,9 @@ class Client:
         """Calls a glyph and returns the sealed envelope.
 
         Raises GlyphNotApprovedError, GlyphRevokedError, GlyphKeyRevokedError
-        or GlyphKeyRegistryError before anything is sent. A GlyphVerificationError about the receipt
-        comes after the tool has run: do not retry it blindly.
+        or GlyphKeyRegistryError before anything is sent. A GlyphVerificationError
+        about the response or its receipt comes after the tool has run: do not
+        retry it blindly.
         """
         path = _glyph_path(name, "/call")
         # Read once: the request names this card and the receipt is held to it.
@@ -336,7 +345,7 @@ class Client:
             # Possibly GLYPH_CHANGED: judge the current card before the next call.
             self._cards.pop(name, None)
         res.raise_for_status()
-        envelope = res.json()
+        envelope = _json(res, f'The response of "{name}"')
         fields = envelope if isinstance(envelope, dict) else {}
         # A server that ignores `expectedGlyphId` may have run another card.
         if card is not None and fields.get("glyphId") != card["id"]:
