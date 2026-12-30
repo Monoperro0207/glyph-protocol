@@ -13,7 +13,12 @@ import {
   sanitize,
   signReceipt,
 } from '@glyphp/core'
-import { defineGlyph, GlyphServer } from '@glyphp/server'
+import {
+  type ConfirmationStore,
+  defineGlyph,
+  GlyphServer,
+  type PendingConfirmation,
+} from '@glyphp/server'
 import type { KeyEntry, UpdateManifest } from '@glyphp/types'
 import { z } from 'zod'
 import {
@@ -288,6 +293,77 @@ describe('governance.keyRegistry', () => {
   })
 })
 
+// ── confirmation ──
+
+describe('security.confirmation', () => {
+  test('a token that can be used twice fails', async () => {
+    const pending = new Map<string, PendingConfirmation>()
+    const confirmationStore: ConfirmationStore = {
+      put: async (token, entry) => void pending.set(token, entry),
+      consume: async (token) => pending.get(token),
+      sweep: async () => ({ size: pending.size }),
+    }
+    const lying = server({ confirmationStore })
+    const name = 'security.confirmation.singleUse'
+    assert.equal((await checkOf(lying.fetch, name)).status, 'failed')
+    assert.equal((await checkOf(server().fetch, name)).status, 'passed')
+  })
+
+  test('a token that works for another input fails', async () => {
+    const target = server()
+    const lying: FetchLike = async (req) => {
+      if (!req.url.includes(`${FIXTURE_NAMES.requiresConfirmation}/call`)) return target.fetch(req)
+      const body = { ...((await req.json()) as object), input: {} }
+      return target.fetch(
+        new Request(req.url, {
+          method: 'POST',
+          headers: req.headers,
+          body: JSON.stringify(body),
+        }),
+      )
+    }
+    const name = 'security.confirmation.inputBound'
+    assert.equal((await checkOf(lying, name)).status, 'failed')
+    assert.equal((await checkOf(target.fetch, name)).status, 'passed')
+  })
+})
+
+// ── rate limit ──
+
+test('a rate limit lower than the number of checks is waited out', async () => {
+  const keyPair = generateKeyPair()
+  const target = server({
+    keyPair,
+    auth: { tokens: [TOKEN] },
+    rateLimit: { windowMs: 1000, max: 12 },
+    keyRegistry: new StaticKeyRegistry(
+      buildKeyRegistry({
+        serverId: 'limited.test',
+        entries: [buildKeyEntry(keyPair.publicKey, new Date(0).toISOString())],
+        activePrivateKey: keyPair.privateKey,
+      }),
+    ),
+  })
+  const report = await runConformance('http://glyph', {
+    fetch: target.fetch,
+    fixtures: FIXTURE_NAMES,
+    profile: 'production',
+    authToken: TOKEN,
+  })
+  assert.deepEqual(
+    report.checks.filter((c) => c.status === 'failed'),
+    [],
+  )
+  assert.equal(report.passed, true)
+})
+
+test('a server that always answers 429 with a long wait does not hang the suite', async () => {
+  const limited: FetchLike = async () =>
+    new Response('{}', { status: 429, headers: { 'retry-after': '86400' } })
+  const report = await runConformance('http://glyph', { fetch: limited, profile: 'minimal' })
+  assert.equal(report.passed, false)
+})
+
 // ── auth ──
 
 describe('security.auth.required', () => {
@@ -329,6 +405,14 @@ describe('security.auth.required', () => {
       assert.ok(result.detail.includes(endpoint), result.detail)
     })
   }
+
+  test('a server that accepts any token fails', async () => {
+    const target = server({ auth: { verify: () => true } })
+    const result = await checkOf(target.fetch, NAME, { authToken: TOKEN })
+
+    assert.equal(result.status, 'failed', result.detail)
+    assert.match(result.detail, /wrong token/)
+  })
 
   test('probing an open server never runs a tool', async () => {
     let ran = 0

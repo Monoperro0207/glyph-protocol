@@ -30,7 +30,11 @@ export const governanceLevel: LevelRunner = async (ctx) => {
   const richCard = async (glyph: string): Promise<GlyphCard> => {
     const cached = cards.get(glyph)
     if (cached) return cached
-    const { json } = await ctx.http('GET', `/glyphs/${encodeURIComponent(glyph)}?depth=rich`)
+    const { status, json } = await ctx.http(
+      'GET',
+      `/glyphs/${encodeURIComponent(glyph)}?depth=rich`,
+    )
+    if (status !== 200) throw new Error(`expected 200 for the card of '${glyph}', got ${status}`)
     cards.set(glyph, json)
     return json
   }

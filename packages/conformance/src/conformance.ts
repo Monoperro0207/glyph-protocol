@@ -68,6 +68,8 @@ const REMEDIES: Record<string, string> = {
   'security.confirmation.required': CONFIRMATION,
   'security.confirmation.invalid': CONFIRMATION,
   'security.confirmation.unlocks': CONFIRMATION,
+  'security.confirmation.singleUse': CONFIRMATION,
+  'security.confirmation.inputBound': CONFIRMATION,
   'security.auth.required':
     'protect the server with bearer auth and supply authToken (--auth-token <token>)',
   'security.timeout': 'supply fixtures.slow (--fixture-slow <name>)',
@@ -111,9 +113,11 @@ export async function runConformance(
   const requested: readonly ConformanceLevel[] =
     (profile ? PROFILE_LEVELS[profile] : options.levels) ?? PROFILE_LEVELS[DEFAULT_PROFILE]
   const strict = profile !== undefined && profile !== 'minimal'
+  const httpOnce = buildHttp(base, doFetch, options.authToken)
   const ctx: LevelContext = {
     baseUrl: base,
-    http: buildHttp(base, doFetch, options.authToken),
+    http: waitingOutRateLimits(httpOnce),
+    httpOnce,
     validators: validators as unknown as LevelContext['validators'],
     fixtures: options.fixtures ?? {},
     authToken: options.authToken,
@@ -276,6 +280,22 @@ export function formatBadgeJson(report: ConformanceReport): {
     label: `glyph conformance ${report.protocolVersion}`,
     message: passing ? report.compatibility.join(', ') || 'passing' : 'failing',
     color: passing ? 'brightgreen' : 'red',
+  }
+}
+
+/** Longest total time a run waits for rate limits. */
+const MAX_RATE_LIMIT_WAIT_MS = 5 * 60_000
+
+/** A server with a low limit is still compliant: its 429 says when to come back. */
+function waitingOutRateLimits(http: HttpFn): HttpFn {
+  let left = MAX_RATE_LIMIT_WAIT_MS
+  return async (...request) => {
+    const response = await http(...request)
+    const wait = Number(response.headers.get('retry-after') ?? Number.NaN) * 1000
+    if (response.status !== 429 || !(wait >= 0 && wait <= left)) return response
+    left -= wait
+    await new Promise((resolve) => setTimeout(resolve, wait))
+    return http(...request)
   }
 }
 

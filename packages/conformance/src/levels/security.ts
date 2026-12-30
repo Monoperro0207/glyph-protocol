@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { CheckResult, LevelContext, LevelRunner } from '../types.js'
 
 /**
@@ -17,7 +18,9 @@ export const securityLevel: LevelRunner = async (ctx) => {
   if (!reqConf || !ctx.lexiconNames.includes(reqConf)) {
     add('security.confirmation.required', 'skipped', 'fixtures.requiresConfirmation not declared')
     add('security.confirmation.invalid', 'skipped', 'fixtures.requiresConfirmation not declared')
-    add('security.confirmation.unlocks', 'skipped', 'fixtures.requiresConfirmation not declared')
+    for (const name of ['unlocks', 'singleUse', 'inputBound']) {
+      add(`security.confirmation.${name}`, 'skipped', 'fixtures.requiresConfirmation not declared')
+    }
   } else {
     // Missing token → CONFIRMATION_REQUIRED
     try {
@@ -80,15 +83,59 @@ export const securityLevel: LevelRunner = async (ctx) => {
           ok ? 'passed' : 'failed',
           ok ? 'valid token unlocks the call' : `expected 200 SealedEnvelope, got ${status}`,
         )
+
+        const again = await ctx.http('POST', `/glyphs/${encodeURIComponent(reqConf)}/call`, {
+          input: {},
+          confirmationToken: prep.json.confirmationToken,
+        })
+        const refused = again.status === 403 && again.json?.error?.code === 'INVALID_CONFIRMATION'
+        add(
+          'security.confirmation.singleUse',
+          refused ? 'passed' : 'failed',
+          refused
+            ? 'used token → 403 INVALID_CONFIRMATION'
+            : `expected 403 INVALID_CONFIRMATION for a used token, got ${again.status}`,
+        )
       } else {
         add(
           'security.confirmation.unlocks',
           'failed',
           `prepare did not return a ConfirmationTicket (status ${prep.status})`,
         )
+        add('security.confirmation.singleUse', 'failed', 'no confirmation token to test')
       }
     } catch (e) {
       add('security.confirmation.unlocks', 'failed', errMsg(e))
+    }
+
+    // A token prepared for one input must not confirm another.
+    try {
+      const prep = await ctx.http('POST', `/glyphs/${encodeURIComponent(reqConf)}/prepare`, {
+        input: {},
+      })
+      const { status, json } = await ctx.http(
+        'POST',
+        `/glyphs/${encodeURIComponent(reqConf)}/call`,
+        {
+          input: { conformance: 'not the prepared input' },
+          confirmationToken: prep.json?.confirmationToken,
+        },
+      )
+      // A strict fixture may refuse the extra member before it looks at the token.
+      const code = json?.error?.code
+      const ok =
+        prep.status === 200 &&
+        ((status === 403 && code === 'INVALID_CONFIRMATION') ||
+          (status === 400 && code === 'VALIDATION_FAILED'))
+      add(
+        'security.confirmation.inputBound',
+        ok ? 'passed' : 'failed',
+        ok
+          ? `token for another input → ${status} ${code}`
+          : `expected 403 INVALID_CONFIRMATION for another input, got ${status} ${code ?? ''}`,
+      )
+    } catch (e) {
+      add('security.confirmation.inputBound', 'failed', errMsg(e))
     }
   }
 
@@ -103,8 +150,8 @@ export const securityLevel: LevelRunner = async (ctx) => {
         'security.auth.required',
         open.length === 0 ? 'passed' : 'failed',
         open.length === 0
-          ? 'unauthenticated requests are rejected on every gated endpoint'
-          : `expected 401/403 without a token, got ${open.join(', ')}`,
+          ? 'requests with no token or a wrong one are rejected on every gated endpoint'
+          : `expected 401/403, got ${open.join(', ')}`,
       )
     } catch (e) {
       add('security.auth.required', 'failed', errMsg(e))
@@ -146,8 +193,9 @@ export const securityLevel: LevelRunner = async (ctx) => {
     try {
       let sawLimit = false
       const burst = ctx.rateLimitBurst ?? 200
+      const http = ctx.httpOnce ?? ctx.http
       for (let i = 0; i < burst; i++) {
-        const { status } = await ctx.http('POST', `/glyphs/${encodeURIComponent(echo)}/call`, {
+        const { status } = await http('POST', `/glyphs/${encodeURIComponent(echo)}/call`, {
           input: { value: 'x' },
         })
         if (status === 429) {
@@ -171,7 +219,7 @@ export const securityLevel: LevelRunner = async (ctx) => {
 }
 
 /**
- * The endpoints that answer without a token. Only `/health` is public
+ * The endpoints that answer without a token, or with one nobody issued. Only `/health` is public
  * (spec/security.md), so every other one is probed. POST bodies are not JSON:
  * a server that lets them through rejects them before any tool can run.
  */
@@ -195,15 +243,20 @@ async function openEndpoints(ctx: LevelContext): Promise<string[]> {
 
   const open: string[] = []
   for (const { method, path, optional } of probes) {
-    const { status } = await ctx.http(
-      method,
-      path.replace(':name', encodeURIComponent(name ?? '')),
-      method === 'POST' ? '{not json' : undefined,
-      // intentionally omit auth header
-      { authorization: '' },
-    )
-    if (status === 401 || status === 403 || (status === 404 && optional)) continue
-    open.push(`${method} ${path} → ${status}`)
+    for (const [token, authorization] of [
+      ['no token', ''], // an empty value omits the header
+      ['a wrong token', `Bearer ${randomUUID()}`],
+    ] as const) {
+      const { status } = await ctx.http(
+        method,
+        path.replace(':name', encodeURIComponent(name ?? '')),
+        method === 'POST' ? '{not json' : undefined,
+        { authorization },
+      )
+      if (status === 401 || status === 403 || (status === 404 && optional)) continue
+      open.push(`${method} ${path} with ${token} → ${status}`)
+      break
+    }
   }
   return open
 }

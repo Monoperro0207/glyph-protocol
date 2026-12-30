@@ -13,7 +13,9 @@ Behavior changes:
 - Published update manifests must have a valid signature from the key that signed the card, and must name that glyph and the current card id. The first 25 glyphs are checked, not only the first one.
 - `execution.call.receipt` also requires the card's key, the card's id and name, `outputHash` and `inspectionHash` over what was delivered, and the `callId` that was sent. `inputHash` is not checked.
 - `execution.call.sanitization` sends zero-width, bidi-override and Unicode-tag characters to the echo fixture. They must not reach the payload, and a server that reports removals must report all three.
-- `security.auth.required` requires `401` or `403` without a token on `/handshake`, `/lexicon`, `/keys`, a card, its manifest, `/prepare` and `/call`. `/keys` and the manifest may answer `404` when the server does not have them.
+- `security.auth.required` requires `401` or `403` without a token, and with a wrong one, on `/handshake`, `/lexicon`, `/keys`, a card, its manifest, `/prepare` and `/call`. `/keys` and the manifest may answer `404` when the server does not have them.
+- New checks: a confirmation token must not work twice (`security.confirmation.singleUse`) or for another input (`security.confirmation.inputBound`).
+- A `429` with `Retry-After` is waited out and retried, up to 5 minutes in a run, so a low rate limit no longer fails other checks.
 - A published key registry must list the keys that sign the cards (first 25 glyphs), and none of them may be revoked, expired or not yet valid. This fails the check in every selection that runs governance.
 - A server with more than 200 calls per rate-limit window needs the new `rateLimitBurst` option (`--rate-limit-burst`).
 - `profile` now takes precedence over `levels`, as documented.

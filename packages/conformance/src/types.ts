@@ -123,7 +123,10 @@ export type HttpFn = (
 /** Context handed to each level implementation. */
 export interface LevelContext {
   baseUrl: string
+  /** Waits and retries once when the server answers 429 with `Retry-After`. */
   http: HttpFn
+  /** Returns a 429 as it comes, for the rate-limit burst. */
+  httpOnce?: HttpFn
   validators: Record<string, PlainValidator>
   fixtures: FixtureGlyphs
   authToken?: string
