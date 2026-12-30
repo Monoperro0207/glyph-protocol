@@ -47,7 +47,9 @@ export async function glyphsAsVercelAiTools(
   const lexicon = await client.getLexicon()
   const out: Record<string, VercelAiTool> = {}
   for (const entry of lexicon) {
-    out[entry.name] = await buildTool(client, entry, options)
+    if (!canKeyTools(entry.name)) continue
+    const tool = await buildTool(client, entry, options)
+    if (tool) out[entry.name] = tool
   }
   return out
 }
@@ -65,6 +67,7 @@ export function fromLexicon(
 ): Record<string, VercelAiTool> {
   const out: Record<string, VercelAiTool> = {}
   for (const entry of lexicon) {
+    if (!canKeyTools(entry.name)) continue
     out[entry.name] = {
       description: sanitizeToolText(entry.intent),
       parameters: { jsonSchema: {} },
@@ -74,22 +77,42 @@ export function fromLexicon(
   return out
 }
 
+/**
+ * The lexicon is not signed, and assigning to `__proto__` would replace the
+ * prototype of the returned object instead of adding a tool to it.
+ */
+function canKeyTools(name: string): boolean {
+  if (name !== '__proto__') return true
+  console.warn(
+    '[@glyphp/integration-vercel-ai] tool "__proto__" is not exposed: that name cannot be a key of the returned tools.',
+  )
+  return false
+}
+
+/**
+ * Returns nothing when the card cannot be fetched and verified: the lexicon is
+ * not signed, so there is no text about the tool that is safe to show a model.
+ * Every failure counts, not only a bad signature, because whoever can alter a
+ * card can also answer with an error instead.
+ */
 async function buildTool(
   client: GlyphClient,
   entry: LexiconEntry,
   options: GlyphsAsVercelAiToolsOptions,
-): Promise<VercelAiTool> {
+): Promise<VercelAiTool | undefined> {
+  let card: GlyphCard
   let schema: unknown = {}
   try {
-    const card: GlyphCard = await client.getCard(entry.name, 'rich')
+    card = await client.getCard(entry.name, 'rich')
     if (card.input) schema = sanitizeToolSchema(card.input)
   } catch (err) {
     console.warn(
-      `[@glyphp/integration-vercel-ai] could not fetch card for "${entry.name}"; LLM will receive raw JSON. ${(err as Error).message ?? err}`,
+      `[@glyphp/integration-vercel-ai] tool ${JSON.stringify(entry.name)} is not exposed: its card could not be fetched and verified. ${(err as Error).message ?? err}`,
     )
+    return undefined
   }
   return {
-    description: sanitizeToolText(entry.intent),
+    description: sanitizeToolText(card.intent),
     parameters: { jsonSchema: schema },
     execute: makeExecute(client, entry.name, options),
   }

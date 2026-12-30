@@ -36,3 +36,18 @@ Each generated glyph:
 Header and cookie parameters are mapped too. Credentials you pass in `security`
 replace any document parameter of the same name, are only sent to the `baseUrl`
 origin, and are never forwarded on a redirect (the call fails instead).
+
+## Input validation
+
+Every input is validated against the card's `input` schema, the one consumers
+approve. An operation whose schema cannot be compiled, or is above the
+complexity limit of `@glyphp/core`, rejects every call and logs a warning.
+
+`inputValidation: 'basic'` turns that check off and keeps only the type
+conversion (types, enums, required members, a few string formats). It ignores
+`pattern`, bounds, `additionalProperties` and more, so use it only for a trusted
+document. It applies to every operation.
+
+`pattern` comes from the document. A validation that runs longer than 500 ms is
+stopped and the input is rejected, which bounds a backtracking expression but
+does not make it free.

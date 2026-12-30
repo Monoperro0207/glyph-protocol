@@ -93,6 +93,16 @@ export interface OpenApiAdapterOptions {
    * - `'none'`: passthrough; the card still publishes the schema.
    */
   outputValidation?: 'schema' | 'none'
+  /**
+   * Controls validation of tool input against the schema the card publishes.
+   * - `'schema'` (default): the input must also satisfy `card.input`. A tool
+   *   whose schema cannot be compiled rejects every call.
+   * - `'basic'`: only the type conversion (types, enums, required members, a few
+   *   string formats), which ignores `pattern`, bounds, `additionalProperties`
+   *   and more. It is weaker: use it only for a trusted upstream. The card still
+   *   publishes the schema. Applies to every imported tool.
+   */
+  inputValidation?: 'schema' | 'basic'
   /** Credentials for the OpenAPI security schemes the operation declares. */
   security?: OpenApiSecurityConfig
   /**
@@ -150,6 +160,7 @@ export function glyphsFromOpenApi(
     )
   }
   const outputValidation = options.outputValidation ?? 'schema'
+  const inputValidation = options.inputValidation ?? 'schema'
   const securitySchemes = doc.components?.securitySchemes ?? {}
   const documentSecurity = doc.security ?? []
   const glyphs: GlyphDefinition<any, any>[] = []
@@ -192,7 +203,10 @@ export function glyphsFromOpenApi(
       }
       glyphs.push({
         card,
-        inputSchema: buildZodInput(op, doc),
+        inputSchema:
+          inputValidation === 'basic'
+            ? buildZodInput(op, doc)
+            : signedInputValidator(card.name, card.input, buildZodInput(op, doc)),
         outputSchema:
           outputValidation === 'schema' &&
           outputSchemaJson &&
@@ -427,6 +441,44 @@ function jsonTypeToZod(schema: JsonSchema | undefined): z.ZodTypeAny {
     default:
       return z.unknown()
   }
+}
+
+/**
+ * Validates an input against the schema the card signs, on top of the Zod
+ * conversion, which covers only part of JSON Schema (no `pattern`, `maximum`,
+ * `additionalProperties`, ...). The input must pass both, and the handler gets
+ * what the conversion parsed. A schema that cannot be compiled rejects every
+ * input: the tool must not run unvalidated.
+ */
+function signedInputValidator(
+  tool: string,
+  schema: unknown,
+  converted: z.ZodTypeAny,
+): z.ZodTypeAny {
+  const compile = (): z.ZodTypeAny => {
+    try {
+      return compileJsonSchema(schema)
+    } catch (err) {
+      const message = `the input schema cannot be compiled, so no input can be checked against it (for a trusted upstream, inputValidation: 'basic' checks types only): ${(err as Error).message}`
+      console.warn(
+        `[@glyphp/adapter-openapi] tool ${JSON.stringify(tool)}: every call will be rejected, ${message}`,
+      )
+      return z.unknown().refine(() => false, { message })
+    }
+  }
+  // Compiled on the first input: AJV takes tens of milliseconds per schema,
+  // which would add up to seconds when importing a large catalog.
+  let signed: z.ZodTypeAny | undefined
+  return z.unknown().transform((value, ctx) => {
+    const parsed = converted.safeParse(value)
+    signed ??= compile()
+    const checked = parsed.success ? signed.safeParse(value) : parsed
+    if (parsed.success && checked.success) return parsed.data
+    for (const issue of checked.error?.issues ?? []) {
+      ctx.issues.push({ ...issue, input: value } as z.core.$ZodRawIssue)
+    }
+    return z.NEVER
+  })
 }
 
 interface SecurityContext {

@@ -28,7 +28,8 @@ export async function glyphsAsOpenAiAgentTools(
   const lexicon = await client.getLexicon()
   const tools: OpenAiAgentTool[] = []
   for (const entry of lexicon) {
-    tools.push(await buildTool(client, entry, options))
+    const tool = await buildTool(client, entry, options)
+    if (tool) tools.push(tool)
   }
   return tools
 }
@@ -50,23 +51,31 @@ export function fromLexicon(
   }))
 }
 
+/**
+ * Returns nothing when the card cannot be fetched and verified: the lexicon is
+ * not signed, so there is no text about the tool that is safe to show a model.
+ * Every failure counts, not only a bad signature, because whoever can alter a
+ * card can also answer with an error instead.
+ */
 async function buildTool(
   client: GlyphClient,
   entry: LexiconEntry,
   options: GlyphsAsOpenAiAgentToolsOptions,
-): Promise<OpenAiAgentTool> {
+): Promise<OpenAiAgentTool | undefined> {
+  let card: GlyphCard
   let parameters: unknown = { type: 'object', properties: {} }
   try {
-    const card: GlyphCard = await client.getCard(entry.name, 'rich')
+    card = await client.getCard(entry.name, 'rich')
     if (card.input) parameters = sanitizeToolSchema(card.input)
   } catch (err) {
     console.warn(
-      `[@glyphp/integration-openai-agents] could not fetch card for "${entry.name}"; LLM will receive raw JSON. ${(err as Error).message ?? err}`,
+      `[@glyphp/integration-openai-agents] tool ${JSON.stringify(entry.name)} is not exposed: its card could not be fetched and verified. ${(err as Error).message ?? err}`,
     )
+    return undefined
   }
   return {
     name: entry.name,
-    description: sanitizeToolText(entry.intent),
+    description: sanitizeToolText(card.intent),
     parameters,
     execute: makeExecute(client, entry.name, options),
   }

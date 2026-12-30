@@ -30,6 +30,16 @@ export interface McpAdapterOptions {
    */
   outputValidation?: 'schema' | 'none'
   /**
+   * Controls validation of tool input against the schema the card publishes.
+   * - `'schema'` (default): the input must also satisfy `card.input`. A tool
+   *   whose schema cannot be compiled rejects every call.
+   * - `'basic'`: only the type conversion (types, enums, required members, a few
+   *   string formats), which ignores `pattern`, bounds, `additionalProperties`
+   *   and more. It is weaker: use it only for a trusted upstream. The card still
+   *   publishes the schema. Applies to every imported tool.
+   */
+  inputValidation?: 'schema' | 'basic'
+  /**
    * Maximum number of tools to import. A hostile or misconfigured MCP server
    * can advertise thousands of tools, inflating the agent's tool surface and
    * attack blast radius. When the server exposes more than this, the import
@@ -70,6 +80,7 @@ export function glyphsFromMcpTools(
 ): GlyphDefinition<any, any>[] {
   const provider = options?.provider ?? 'mcp'
   const outputValidation = options?.outputValidation ?? 'schema'
+  const inputValidation = options?.inputValidation ?? 'schema'
   const redactDescriptions = options?.redactDescriptions ?? false
   const sanitizeErrors = options?.sanitizeErrors ?? false
 
@@ -100,7 +111,10 @@ export function glyphsFromMcpTools(
     }
     return {
       card,
-      inputSchema: buildZodInput(tool.inputSchema),
+      inputSchema:
+        inputValidation === 'basic'
+          ? buildZodInput(tool.inputSchema)
+          : signedInputValidator(tool.name, card.input, buildZodInput(tool.inputSchema)),
       // Honor the declared outputSchema by default. The server validates
       // upstream output against it; a mismatch becomes OUTPUT_VALIDATION_FAILED
       // rather than silently passing through a contract violation.
@@ -365,6 +379,44 @@ function jsonTypeToZod(schema: JsonSchema | undefined): z.ZodTypeAny {
     default:
       return z.unknown()
   }
+}
+
+/**
+ * Validates an input against the schema the card signs, on top of the Zod
+ * conversion, which covers only part of JSON Schema (no `pattern`, `maximum`,
+ * `additionalProperties`, ...). The input must pass both, and the handler gets
+ * what the conversion parsed. A schema that cannot be compiled rejects every
+ * input: the tool must not run unvalidated.
+ */
+function signedInputValidator(
+  tool: string,
+  schema: unknown,
+  converted: z.ZodTypeAny,
+): z.ZodTypeAny {
+  const compile = (): z.ZodTypeAny => {
+    try {
+      return compileJsonSchema(schema)
+    } catch (err) {
+      const message = `the input schema cannot be compiled, so no input can be checked against it (for a trusted upstream, inputValidation: 'basic' checks types only): ${(err as Error).message}`
+      console.warn(
+        `[@glyphp/adapter-mcp] tool ${JSON.stringify(tool)}: every call will be rejected, ${message}`,
+      )
+      return z.unknown().refine(() => false, { message })
+    }
+  }
+  // Compiled on the first input: AJV takes tens of milliseconds per schema,
+  // which would add up to seconds when importing a large catalog.
+  let signed: z.ZodTypeAny | undefined
+  return z.unknown().transform((value, ctx) => {
+    const parsed = converted.safeParse(value)
+    signed ??= compile()
+    const checked = parsed.success ? signed.safeParse(value) : parsed
+    if (parsed.success && checked.success) return parsed.data
+    for (const issue of checked.error?.issues ?? []) {
+      ctx.issues.push({ ...issue, input: value } as z.core.$ZodRawIssue)
+    }
+    return z.NEVER
+  })
 }
 
 function toKebab(text: string): string {
