@@ -103,7 +103,7 @@ published packages:
 ```bash
 mkdir -p /tmp/glyph-postrelease && cd /tmp/glyph-postrelease
 npm init -y && npm pkg set type=module
-npm i @glyphp/server@1 @glyphp/client@2 zod
+npm i @glyphp/server@latest @glyphp/client@latest zod
 node --input-type=module -e "
   import { GlyphServer, defineGlyph } from '@glyphp/server'
   import { GlyphClient } from '@glyphp/client'
