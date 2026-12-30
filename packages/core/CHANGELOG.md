@@ -1,5 +1,68 @@
 # @glyphp/core
 
+## 2.3.0
+
+### Minor Changes
+
+- 58bd346: Security: adapted tools now enforce the input schema their card signs, `compileJsonSchema()` can no longer be switched off by the schema it compiles and stops after 500 ms, and the framework integrations no longer show a model a tool whose card is unsigned or could not be verified.
+  
+  **Adapters (breaking).** Inputs were checked only against a partial conversion of the schema, which ignored `pattern`, `maxLength`, `maximum`, `additionalProperties: false`, `minItems`, `oneOf` and other keywords. Every input must now also validate against `card.input`. Cards and their ids do not change. In OpenAPI request bodies, `readOnly` members listed in `required` may be left out, as the specification says.
+  
+  - Inputs that break the signed schema are rejected with `VALIDATION_FAILED`. This includes `format` values that were not checked before, such as `int32`, `time` and `date`.
+  - A tool whose input schema cannot be compiled rejects every call, and logs a warning on the first one. This happens with an unknown `type`, an unresolved `$ref`, a pattern that JavaScript cannot compile, or a schema above the complexity limit of `@glyphp/core` (1000 nodes, depth 32).
+  - To keep the previous checks for a trusted upstream, pass the new option `inputValidation: 'basic'`. It is weaker: fix the schema upstream when you can.
+  
+  **Core.** `compileJsonSchema()` is used for adapted inputs and outputs.
+  
+  - A schema with `$async: true` accepted every value and left an unhandled rejection behind. The keyword is now ignored.
+  - Only own members of a value count: `required: ['constructor']` is no longer met by the inherited one, an absent optional `toString` is no longer validated, and a `__proto__` property is validated instead of skipped.
+  - Draft-04 and draft-06 schemas, tuples written as an array of `items`, OpenAPI 3.0 `nullable` and boolean exclusive bounds, repeated `required` entries and escaped punctuation in a `pattern` (`\_`) now compile. An unknown `$schema` is read as 2020-12; draft-03 is still refused.
+  - A validation that takes longer than 500 ms is stopped and the value is invalid. A backtracking `pattern`, `uniqueItems` over many objects or a chain of `$ref`s could block the process for seconds or for good. A very large value (several MB) can hit the limit too. Only the first problem found is reported (up to 50 for `anyOf`), since a full list could reach hundreds of MB. This needs `node:vm`.
+  
+  **Integrations (breaking).** Tools of a server that does not sign its cards are no longer exposed. When `getCard()` failed, `glyphsAs*Tools()` logged a warning and still exposed the tool with the unsigned lexicon text and an empty schema, even for a tampered card. The tool is now left out, also when the card is not signed, whatever the failure, because whoever can alter a card can also answer with an error. Build the tools again to pick it up after a temporary failure. The tool description is now the card's `intent`, not the lexicon's. `fromLexicon()` still fetches no card and verifies nothing.
+  
+  In the Vercel AI integration a tool named `__proto__` replaced the prototype of the returned object. It is now left out with a warning.
+- 58bd346: Security: the client no longer lets a domain certify itself, checks every full card it fetches, and remembers the key revocations it has seen.
+  
+  **HTTP trust discovery needs an allowlist.** With `httpDiscovery: true`, the provider name of an untrusted card was put into a URL as it came, with any port or path, and whatever that host answered was trusted, even an entry about another provider. `ProviderTrustResolver` now asks only a lower-case DNS name that you list in the new `allowedDomains` option or pin in `genesis`. The entry must name that same provider, redirects are not followed, and the request is limited to 5 seconds and 64 KiB. To adapt: add `allowedDomains: ['tools.example']`; without it or a pin, HTTP discovery resolves nothing. If you restore genesis pins saved by an earlier version that used `httpDiscovery`, review them first, because a pin allows its domain.
+  
+  **`getCard()` checks unsigned cards too.** A full card (`rich`, the default depth) whose `id` is not the hash of its content now throws `GlyphVerificationError`, signed or not, and so does a card for another tool at any depth. A `signature` that is present must verify at every depth: an empty string or `null` used to count as "not signed". Leave the field out of an unsigned card. Cards without the field and with a correct `id` are still returned. `minimal` and `standard` cards leave out part of the content, so only their name, and a signature if there is one, is checked. In the same way, `call()` without `secureMode` now rejects a `receipt` that is present but empty or `null`; a missing one is still accepted.
+  
+  **A server cannot take back a key registry.** With `keyRegistry: 'server'`, the default in `GlyphClient.production()`, the client accepted an old registry, or a fork, that no longer listed a revocation it had already seen. It now refuses a registry that does not extend the last one it accepted, or that adds a key signed by one already revoked. A server is asked twice before that, because one replica may lag behind a rotation. `call()` throws the new `GlyphKeyRegistryError`, whose `reason` is `rolled_back`, `disappeared` (a 404 where there was a registry) or `lookup_failed` (any other failed lookup, which used to throw a plain `Error` with the same message). This memory lasts as long as the client; pass the new `keyRegistryStore: new FileKeyRegistryStore(path)` to keep it across restarts. A client that has never seen a server still cannot tell that the first registry it gets is out of date.
+  
+  To adapt, if you run a server: keep the entries of your registry across restarts and rotations, for example with `FileKeyRegistry` and `glyph keys`. A server that rebuilds a one-key registry at startup keeps working, even though the first key gets a new `validFrom` each time. But if it starts with another key, instead of a registry in which the old key signs the new one, clients that saw the previous registry refuse its tools. The error says how to recover: restart the client, after deleting the server's entry from its `keyRegistryStore` if it has one.
+  
+  **Tool names that change the request path are refused.** The names `""`, `"."` and `".."` are not changed by URL encoding, so `call('..', input)` was sent to `/call` instead of `/glyphs/../call`. `getCard()`, `getManifest()`, `prepare()`, `call()` and `invoke()` now throw before sending anything.
+  
+  **Private store files.** `FilePinStore` and `FilePendingAuditQueue` create their files, temporary files and locks with mode `0600`, and new directories with `0700`. An existing file is narrowed by the next write, so another user account that reads it will lose access. Existing directories are left as they are.
+  
+  **Keyless attestations cover the card id.** `KeylessVerifier.verify()` in `@glyphp/core` left the integrity of `card.id` to `verifyGlyph()`, which a card without a signature never passes through, so used on its own it accepted a forged `id`. It now returns `valid: false` when the `id` is not the hash of the card's content. `keylessSubjectDigest()` is unchanged.
+  
+  `@glyphp/core` adds `verifyKeyRegistryUpdate(previous, next)`, the check used above: both registries verify and share a genesis, no known entry is missing or has a different `fingerprint`, `validFrom` or `signedBy` (the first key, which no other key signs, may change its `validFrom`), and no revocation is gone.
+- 58bd346: Security: what one caller leaves on the server can no longer be used by another, hostile request bodies are refused early, and cards are signed only under their own id.
+  
+  **Recorded responses belong to one caller.** With `dedupeByClientCallId`, two callers that sent the same glyph, `callId` and input got the same recorded response, so one tenant could receive another tenant's result. The key now includes the caller: the `tenant` and `id` your `policy` returns or, without an `id`, the `tenant` and a hash of the bearer token. Return a stable `id` if tokens are refreshed, or a retry with a new token runs the tool again. A `policy` that returns no `id` for a caller without a bearer token cannot tell callers apart: their calls are no longer deduplicated, and the server logs a warning. **Without a `policy`, callers that send no bearer token still count as one caller**, and the server now says so at startup: if a proxy, a cookie or an API key tells yours apart, return an `id` from a `policy`. Names and `callId`s that contain `:` no longer collide.
+  
+  **Confirmation tokens belong to one caller.** `POST /glyphs/:name/call` answers `403 INVALID_CONFIRMATION` when the token was prepared by someone else. A bearer token refreshed between `prepare` and `call` counts as someone else too, unless your `policy` returns a stable `id`. Custom `ConfirmationStore`s need no change.
+  
+  **Both are bound to the input as it was sent.** They were bound only to the input after your schema parsed it, where every `Date`, `Set` or `Map` hashes the same. With an input such as `z.coerce.date()`, a confirmation for one date could run the tool with another, and a repeated `callId` with a new date replayed the old result. The receipt's `inputHash` is computed as before, so it still does not tell such values apart.
+  
+  **`ctx.tenant` exists.** Handlers receive the tenant resolved by `policy`, as the documentation already said. It is `undefined` when there is none, so a handler that separates data by tenant must refuse that case.
+  
+  **Request bodies.** A body without `Content-Length` was loaded whole before the size limit applied; it is now read in chunks and cut at the limit. `GET /keys` no longer sends the registry's internal error message to the client; it is only logged. Messages of errors thrown by handlers are still delivered, as before.
+  
+  **Signing.** `signGlyph()`, `Ed25519Signer`, `register()` and `registerAsync()` recompute the card id and throw when it does not match. Before, a card whose `id` was the hash of a forged receipt got a signature that made that receipt valid. Such cards never passed `verifyGlyph()`. If you edit a card after `defineGlyph()`, set its `id` with `computeGlyphId()`.
+  
+  Behavior changes:
+  
+  - `400 VALIDATION_FAILED` for a JSON body that is not an object (`null` returned 500), a `callId` that is not a string, is longer than 256 characters or holds control or invisible characters (line breaks, tabs, zero-width and bidi characters, and the joiners inside some emoji; visible non-ASCII text is fine), a `confirmationToken` that is not a string, an unknown `preferredCardDepth` in the handshake, and a missing `input` even if the schema accepts `undefined` (it returned 500, on `/call` after running the tool). `null` counts as "not a string" for `callId` and `confirmationToken`: omit the field instead.
+  - `400 VALIDATION_FAILED` for a body nested more than 512 levels deep, or with a number JSON cannot hold (`1e999`), which was hashed as `null`. A `callId` must also be valid Unicode.
+  - A validation error lists at most 50 problems, and its message gives the total.
+  - A confirmation needs the same input in `prepare` and `call`, as sent. Writing out a default that `prepare` left out, or calling with `ticket.input` when parsing changed the input, is a different input and gets `403 INVALID_CONFIRMATION`. Key order does not matter. The same applies to retries with a `callId`.
+  - An input whose parsed form cannot be hashed (for example a `BigInt`) still returns 500, but now before the tool runs instead of after.
+  - An approval flow where one identity prepares the confirmation and another one uses it stops working. Both requests must come from the same caller.
+  - Keys passed to `DedupeStore` and `RateLimitStore` changed, and the rate limit key holds a hash instead of the bearer token. During a rolling update, old and new replicas do not share recorded responses, pending confirmations or token rate limits.
+
 ## 2.2.0
 
 ### Minor Changes
