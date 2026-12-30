@@ -290,3 +290,36 @@ test('a callId with a lone surrogate is refused, a paired one is not', async () 
     200,
   )
 })
+
+test('the error for a value with many problems stays small', async () => {
+  const server = new GlyphServer().register(
+    defineGlyph({
+      name: 'list',
+      intent: 'Takes a list',
+      cost: {
+        latency: 'fast',
+        sideEffects: false,
+        reversible: true,
+        riskTier: 'safe',
+        requiresConfirmation: false,
+      },
+      input: z.array(z.string()),
+      output: z.any(),
+      provider: 'test',
+      handler: async () => null,
+    }),
+  )
+  for (const route of ['call', 'prepare']) {
+    const res = await server.fetch(
+      new Request(`http://glyph/glyphs/list/${route}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ input: Array(20_000).fill(1) }),
+      }),
+    )
+    const text = await res.text()
+    assert.equal(res.status, 400)
+    assert.ok(text.length < 20_000, `${text.length} characters`)
+    assert.match(text, /20000/)
+  }
+})

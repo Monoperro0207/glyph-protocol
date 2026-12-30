@@ -181,6 +181,27 @@ function isValidCallId(value: unknown): value is string {
   )
 }
 
+/** How many problems of one value are sent back: a list of wrong items can hold thousands. */
+const MAX_REPORTED_ISSUES = 50
+
+function invalidValue(
+  c: Context,
+  status: 400 | 502,
+  code: 'VALIDATION_FAILED' | 'OUTPUT_VALIDATION_FAILED',
+  message: string,
+  issues: readonly unknown[],
+) {
+  return issues.length <= MAX_REPORTED_ISSUES
+    ? errorResponse(c, status, code, message, issues)
+    : errorResponse(
+        c,
+        status,
+        code,
+        `${message} (first ${MAX_REPORTED_ISSUES} of ${issues.length} problems)`,
+        issues.slice(0, MAX_REPORTED_ISSUES),
+      )
+}
+
 /**
  * The input is required, but a permissive schema accepts `undefined`, which has
  * no canonical form: it cannot be hashed into a ticket or a receipt.
@@ -284,9 +305,11 @@ export class GlyphServer {
      * re-executing the handler. The same id with different input, or from
      * another caller, is a different request and executes normally. The caller
      * is the policy principal's `tenant` and `id`; without an `id`, its
-     * `tenant` and bearer token. A `policy` that yields none of these cannot
-     * tell callers apart, so their calls are not deduplicated; without a
-     * `policy`, anonymous callers share one identity. Default TTL 5 minutes; inject a shared `store` for
+     * `tenant` and bearer token. A `policy` that yields neither an `id` nor a
+     * token cannot tell callers apart, so their calls are not deduplicated.
+     * Without a `policy`, all callers that send no bearer token count as one:
+     * if a proxy, cookie or API key tells yours apart, return an `id` from a
+     * `policy`. Default TTL 5 minutes; inject a shared `store` for
      * multi-replica deployments.
      */
     dedupeByClientCallId?: { ttlMs?: number; store?: DedupeStore }
@@ -333,6 +356,11 @@ export class GlyphServer {
       this.dedupe = {
         ttlMs: options.dedupeByClientCallId.ttlMs ?? 5 * 60_000,
         store: options.dedupeByClientCallId.store ?? new MemoryDedupeStore(),
+      }
+      if (!this.policy && !this.auth) {
+        this.logger.warn(
+          '[glyph] dedupeByClientCallId treats all callers without a bearer token as one: if yours are told apart in another way, return an `id` from `policy`.',
+        )
       }
     }
     if (options?.signer) {
@@ -593,7 +621,7 @@ export class GlyphServer {
       const body = await readJson<{ input: unknown }>(c, this.maxBodyBytes)
       const parsed = glyph.inputSchema.safeParse(body.input)
       if (!parsed.success) {
-        return errorResponse(
+        return invalidValue(
           c,
           400,
           'VALIDATION_FAILED',
@@ -703,7 +731,7 @@ export class GlyphServer {
 
       const parsed = glyph.inputSchema.safeParse(body.input)
       if (!parsed.success) {
-        return errorResponse(
+        return invalidValue(
           c,
           400,
           'VALIDATION_FAILED',
@@ -743,7 +771,9 @@ export class GlyphServer {
       const identity = callerIdentity(c, caller)
       // A hash of a JSON object, not joined text: names and callIds may hold
       // any separator. `raw` for the same reason as in confirmationHash.
-      const identified = !this.policy || Object.keys(identity).length > 0
+      // A tenant alone does not tell its users apart. Without a policy, callers
+      // that send no token are one caller, as the constructor warns.
+      const identified = !this.policy || 'id' in identity || 'tokenHash' in identity
       if (dedupe && clientCallId && !identified && !this.warnedUnidentified) {
         this.warnedUnidentified = true
         this.logger.warn(
@@ -845,7 +875,7 @@ export class GlyphServer {
 
       const checked = glyph.outputSchema.safeParse(result)
       if (!checked.success) {
-        return errorResponse(
+        return invalidValue(
           c,
           502,
           'OUTPUT_VALIDATION_FAILED',

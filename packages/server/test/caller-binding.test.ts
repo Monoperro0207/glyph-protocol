@@ -213,6 +213,26 @@ test('confirmation: the caller binding survives a store that keeps only the docu
   assert.equal(own.status, 200)
 })
 
+test('dedupe: a tenant alone does not tell its users apart', async () => {
+  const { ran, post } = setup({ policy: () => ({ scopes: [], tenant: 'acme' }) })
+  await post('balance/call', { callId: 'req-1' }, { 'x-api-key': 'alice' })
+  await post('balance/call', { callId: 'req-1' }, { 'x-api-key': 'bob' })
+  assert.equal(ran.count, 2)
+})
+
+test('dedupe: a server that cannot tell callers apart says so at startup', () => {
+  const said = (options: object) => {
+    const warnings: string[] = []
+    const logger = { info() {}, error() {}, warn: (m: unknown) => void warnings.push(String(m)) }
+    new GlyphServer({ dedupeByClientCallId: {}, logger, ...options })
+    return warnings.some((w) => /dedupeByClientCallId/.test(w))
+  }
+  assert.equal(said({}), true)
+  assert.equal(said({ auth: { tokens: ['t'] } }), false)
+  assert.equal(said({ policy: byHeader }), false)
+  assert.equal(said({ dedupeByClientCallId: undefined }), false)
+})
+
 test('dedupe: callers the policy does not identify never share a recorded response', async () => {
   const warnings: unknown[] = []
   const logger = { info() {}, error() {}, warn: (...args: unknown[]) => void warnings.push(args) }

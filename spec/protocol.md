@@ -103,7 +103,8 @@ that is not a string, or that contains line breaks, tabs or any character §8.3
 strips, with `400 VALIDATION_FAILED`, and SHOULD limit its length. It MUST NOT
 normalize it: the receipt carries the value as sent. A server that deduplicates
 on `callId` MUST NOT replay a recorded response to another caller, or for an
-`input` that is not the same JSON value.
+`input` that is not the same JSON value. Callers that a server does not
+authenticate count as one caller, and it SHOULD warn its operator about it.
 
 The server, in order: resolves the glyph (`404`), compares `expectedGlyphId`
 (`409`), validates `input` against the card's input schema (`400`), enforces the
