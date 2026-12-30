@@ -222,10 +222,16 @@ class Client:
         name = card.get("name")
         if not card.get("signature") or not _card_verifies(card, name, "rich"):
             raise GlyphVerificationError(f'Card "{name}"')
-        existing = self._pins.get(name)
-        if existing and existing.revoked_at is not None and not reinstate:
-            raise GlyphRevokedError(name, existing.revoke_reason)
-        pin = Pin(tool_name=name, approved_at=FilePinStore.now(), card=copy.deepcopy(card))
+
+        def approve(existing: Optional[Pin]) -> Pin:
+            if existing and existing.revoked_at is not None and not reinstate:
+                raise GlyphRevokedError(name, existing.revoke_reason)
+            return Pin(tool_name=name, approved_at=FilePinStore.now(), card=copy.deepcopy(card))
+
+        update = getattr(self._pins, "update", None)
+        if update is not None:
+            return update(name, approve)
+        pin = approve(self._pins.get(name))
         self._pins.put(pin)
         return pin
 

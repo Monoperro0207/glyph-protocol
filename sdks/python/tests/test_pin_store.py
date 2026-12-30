@@ -2,7 +2,12 @@
 from __future__ import annotations
 
 import multiprocessing
+import os
+import signal
+import time
 from pathlib import Path
+
+import pytest
 
 from glyph_protocol import FilePinStore, Pin
 
@@ -32,3 +37,43 @@ def test_an_empty_revocation_survives_a_save(tmp_path: Path) -> None:
     store.put(Pin(tool_name="b", approved_at="t", card={}))
     pin = store.get("a")
     assert pin is not None and pin.revoked_at == ""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_a_child_forked_during_a_write_does_not_keep_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FilePinStore(str(tmp_path / "pins.json"))
+    save, children = FilePinStore._save, []
+
+    def fork_and_save(self: FilePinStore, pins: dict) -> None:
+        pid = os.fork()
+        if pid == 0:
+            time.sleep(8)
+            os._exit(0)
+        children.append(pid)
+        save(self, pins)
+
+    monkeypatch.setattr(FilePinStore, "_save", fork_and_save)
+    store.put(Pin(tool_name="a", approved_at="t", card={}))
+    monkeypatch.setattr(FilePinStore, "_save", save)
+    try:
+        started = time.monotonic()
+        store.put(Pin(tool_name="b", approved_at="t", card={}))
+        assert time.monotonic() - started < 4
+    finally:
+        os.kill(children[0], signal.SIGKILL)
+        os.waitpid(children[0], 0)
+
+
+def test_an_update_that_raises_changes_nothing_and_frees_the_lock(tmp_path: Path) -> None:
+    store = FilePinStore(str(tmp_path / "pins.json"))
+    store.put(Pin(tool_name="a", approved_at="t", card={}))
+
+    def refuse(existing: object) -> Pin:
+        raise RuntimeError("no")
+
+    with pytest.raises(RuntimeError):
+        store.update("a", refuse)
+    store.put(Pin(tool_name="b", approved_at="t", card={}))
+    assert [p.tool_name for p in store.all()] == ["a", "b"]

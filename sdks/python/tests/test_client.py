@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import json
+import threading
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 import httpx
 import pytest
 
 import glyph_protocol as gp
-from glyph_protocol import Client, MemoryPinStore, Pin, canonical_hash
+from glyph_protocol import Client, FilePinStore, MemoryPinStore, Pin, canonical_hash
 
 from .test_key_registry import T1, Key, _entry, _registry
 
@@ -391,6 +393,28 @@ def test_approve_card_does_not_clear_a_revocation_by_accident(server: Server) ->
 
 
 # ---- secure mode ----------------------------------------------------------
+
+
+def test_approving_does_not_erase_a_revocation_made_meanwhile(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = str(tmp_path / "pins.json")
+    store, other = FilePinStore(path), FilePinStore(path)
+    store.put(Pin(tool_name="echo", approved_at="t", card=server.card))
+    revoked = Pin(tool_name="echo", approved_at="t", card=server.card, revoked_at="now")
+    revoke = threading.Thread(target=other.put, args=(revoked,))
+
+    # approve_card() takes the time between reading the old pin and writing the new one.
+    def now() -> str:
+        revoke.start()
+        revoke.join(0.5)
+        return "t2"
+
+    monkeypatch.setattr(FilePinStore, "now", staticmethod(now))
+    _client(server, pin_store=store).approve_card(server.card)
+    revoke.join(10)
+    pin = store.get("echo")
+    assert pin is not None and pin.revoked_at == "now"
 
 
 def test_secure_mode_requires_a_pin_store() -> None:

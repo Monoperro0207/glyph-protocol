@@ -7,7 +7,7 @@ import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Iterator, Optional, Protocol
+from typing import Callable, Iterator, Optional, Protocol
 
 
 @dataclass
@@ -42,7 +42,11 @@ class Pin:
 
 
 class PinStore(Protocol):
-    """What `Client` needs from a pin store."""
+    """What `Client` needs from a pin store.
+
+    One that several processes or threads write should also have an `update`
+    like `FilePinStore.update()`: `approve_card()` uses it when it is there.
+    """
 
     def get(self, tool_name: str) -> Optional[Pin]: ...
 
@@ -85,8 +89,12 @@ def _exclusive(path: str) -> Iterator[None]:
         else:
             import fcntl
 
-            fcntl.flock(f, fcntl.LOCK_EX)  # released when the file is closed
-            yield
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                # Closing is not enough: a child forked meanwhile holds the file open.
+                fcntl.flock(f, fcntl.LOCK_UN)
 
 
 class FilePinStore:
@@ -112,10 +120,18 @@ class FilePinStore:
         return list(self._load().values())
 
     def put(self, pin: Pin) -> None:
+        self.update(pin.tool_name, lambda _: pin)
+
+    def update(self, tool_name: str, change: Callable[[Optional[Pin]], Pin]) -> Pin:
+        """Replaces the pin with `change(current pin)`, with no other write in between.
+
+        Nothing is written if `change` raises. It must not use the store.
+        """
         with _exclusive(f"{self.path}.flock"):
             pins = self._load()
-            pins[pin.tool_name] = pin
+            pin = pins[tool_name] = change(pins.get(tool_name))
             self._save(pins)
+            return pin
 
     def _save(self, pins: dict[str, Pin]) -> None:
         payload = {"version": 1, "pins": [p.to_dict() for p in pins.values()]}
