@@ -1,5 +1,14 @@
 # @glyphp/integration-openai-agents
 
+## 1.1.14
+
+### Patch Changes
+
+- Updated dependencies [1886ce6]
+- Updated dependencies [1886ce6]
+  - @glyphp/client@3.0.0
+  - @glyphp/core@2.2.0
+
 ## 1.1.13
 
 ### Patch Changes

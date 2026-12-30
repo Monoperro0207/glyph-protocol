@@ -1,5 +1,15 @@
 # @glyphp/cli
 
+## 1.4.1
+
+### Patch Changes
+
+- Updated dependencies [1886ce6]
+- Updated dependencies [1886ce6]
+  - @glyphp/client@3.0.0
+  - @glyphp/core@2.2.0
+  - @glyphp/adapter-mcp@1.2.1
+
 ## 1.4.0
 
 ### Minor Changes
