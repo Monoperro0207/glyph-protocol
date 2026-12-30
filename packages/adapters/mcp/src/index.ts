@@ -412,7 +412,8 @@ function signedInputValidator(
     signed ??= compile()
     const checked = parsed.success ? signed.safeParse(value) : parsed
     if (parsed.success && checked.success) return parsed.data
-    for (const issue of checked.error?.issues ?? []) {
+    // Zod lists every problem, and a long list of wrong items has thousands.
+    for (const issue of checked.error?.issues.slice(0, 50) ?? []) {
       ctx.issues.push({ ...issue, input: value } as z.core.$ZodRawIssue)
     }
     return z.NEVER

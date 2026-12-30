@@ -238,3 +238,17 @@ test('tuples written with an array of items keep their meaning', () => {
     assert.equal(accepts(closed, [1, 'a', true]), false, $schema)
   }
 })
+
+test('an invalid value does not produce an unbounded list of errors', () => {
+  for (const keyword of ['allOf', 'anyOf']) {
+    const $defs: Record<string, unknown> = { d17: { type: 'string' } }
+    for (let i = 0; i < 17; i++) {
+      $defs[`d${i}`] = { [keyword]: Array(2).fill({ $ref: `#/$defs/d${i + 1}` }) }
+    }
+    const { result } = timed({ $ref: '#/$defs/d0', $defs }, 1)
+    assert.equal(result.success, false)
+    assert.ok((result.error?.issues.length ?? 0) <= 50, keyword)
+  }
+  const { result } = timed({ type: 'array', items: { type: 'string' } }, Array(50_000).fill(1))
+  assert.ok((result.error?.issues.length ?? 0) <= 50, 'items')
+})

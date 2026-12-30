@@ -213,6 +213,9 @@ function compilableSchema(schema: unknown, draft07: boolean): unknown {
   return out
 }
 
+/** How many problems of one value are reported. */
+const MAX_ISSUES = 50
+
 /** How long one validation may run before the value counts as invalid. */
 const VALIDATION_TIME_LIMIT_MS = 500
 
@@ -297,7 +300,8 @@ export function compileJsonSchema(schema: unknown, opts?: CompileJsonSchemaOptio
     const prepared = compilableSchema(schema, draft07) as object
     const ajv = new (draft07 ? AjvDraft07 : Ajv2020)({
       strict: false,
-      allErrors: true,
+      // Every error of a hostile schema or value is an unbounded list.
+      allErrors: false,
       coerceTypes: false,
       // `required: ['constructor']` must not be met by the inherited member.
       ownProperties: true,
@@ -329,7 +333,8 @@ export function compileJsonSchema(schema: unknown, opts?: CompileJsonSchemaOptio
       return
     }
     if (valid) return
-    for (const err of validate.errors ?? []) {
+    // `anyOf` still collects the errors of every branch.
+    for (const err of (validate.errors ?? []).slice(0, MAX_ISSUES)) {
       const path = (err.instancePath || '')
         .split('/')
         .filter(Boolean)

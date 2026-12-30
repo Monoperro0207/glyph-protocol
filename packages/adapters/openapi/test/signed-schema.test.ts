@@ -163,6 +163,51 @@ test('card ids do not change', () => {
   )
 })
 
+test('a plain body may leave out its required readOnly members', () => {
+  const operation = {
+    parameters: [{ name: 'p', in: 'query', required: true, schema: { readOnly: true } }],
+    ...jsonBody({
+      type: 'object',
+      required: ['id', 'name', 'owner'],
+      properties: {
+        id: { type: 'string', readOnly: true },
+        name: { type: 'string' },
+        owner: {
+          type: 'object',
+          required: ['id', 'mail'],
+          properties: { id: { type: 'string', readOnly: true }, mail: { type: 'string' } },
+        },
+      },
+    }),
+  }
+  const doc = docOf({ '/p': post('op', operation) })
+  for (const inputValidation of ['schema', 'basic'] as const) {
+    const [glyph] = glyphsFromOpenApi(doc, { ...options, inputValidation })
+    const ok = (input: unknown) => glyph.inputSchema.safeParse(input).success
+    assert.equal(ok({ p: 1, body: { name: 'n', owner: { mail: 'm' } } }), true, inputValidation)
+    assert.equal(ok({ p: 1, body: { name: 'n', owner: {} } }), false, inputValidation)
+    assert.equal(ok({ p: 1, body: { owner: { mail: 'm' } } }), false, inputValidation)
+    assert.equal(ok({ body: { name: 'n', owner: { mail: 'm' } } }), false, inputValidation)
+    // The signed card still says what the document says.
+    const { body } = (glyph.card.input as { properties: { body: { required: string[] } } })
+      .properties
+    assert.deepEqual(body.required, ['id', 'name', 'owner'])
+  }
+})
+
+test('readOnly is found when required sits in another part of an allOf', () => {
+  const id = { type: 'string', readOnly: true }
+  for (const body of [
+    { required: ['id', 'name'], allOf: [{ properties: { id } }] },
+    { properties: { id }, allOf: [{ required: ['id', 'name'] }] },
+    { allOf: [{ properties: { id } }, { allOf: [{ required: ['id', 'name'] }] }] },
+  ]) {
+    const schema = validatorFor(jsonBody(body))
+    assert.equal(schema.safeParse({ body: { name: 'n' } }).success, true, JSON.stringify(body))
+    assert.equal(schema.safeParse({ body: {} }).success, false, JSON.stringify(body))
+  }
+})
+
 test('a required readOnly member is only required in responses', () => {
   const example = { id: 'x', required: ['id'], properties: { id: { readOnly: true } } }
   const schema = validatorFor(

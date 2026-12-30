@@ -206,7 +206,11 @@ export function glyphsFromOpenApi(
         inputSchema:
           inputValidation === 'basic'
             ? buildZodInput(op, doc)
-            : signedInputValidator(card.name, optionalReadOnly(card.input), buildZodInput(op, doc)),
+            : signedInputValidator(
+                card.name,
+                buildInputSchema(op, doc, requestBodySchema(op, doc)),
+                buildZodInput(op, doc),
+              ),
         outputSchema:
           outputValidation === 'schema' &&
           outputSchemaJson &&
@@ -276,7 +280,8 @@ function operationName(method: HttpMethod, path: string, op: Operation): string 
   return toKebab(`${method}-${path.replace(/[{}]/g, '')}`)
 }
 
-function buildInputSchema(op: Operation, doc: OpenApiDoc): JsonSchema {
+/** `body` replaces the document's body schema, for checking a request. */
+function buildInputSchema(op: Operation, doc: OpenApiDoc, body?: JsonSchema): JsonSchema {
   const properties: Record<string, unknown> = {}
   const required: string[] = []
   for (const param of op.parameters ?? []) {
@@ -285,36 +290,56 @@ function buildInputSchema(op: Operation, doc: OpenApiDoc): JsonSchema {
   }
   const bodySchema = op.requestBody?.content?.['application/json']?.schema
   if (bodySchema) {
-    properties.body = resolveRefs(bodySchema, doc)
+    properties.body = body ?? resolveRefs(bodySchema, doc)
     if (op.requestBody?.required) required.push('body')
   }
   return { type: 'object', properties, required }
 }
 
-/** Keywords whose value is data, even when it looks like a schema. */
-const DATA_KEYWORDS = new Set(['const', 'enum', 'default', 'example', 'examples'])
+/** Keywords whose value maps names to schemas. */
+const SCHEMA_MAPS = new Set(['properties', 'patternProperties', 'dependentSchemas'])
+/** Keywords whose schemas apply to the same object as the schema that holds them. */
+const SAME_OBJECT = new Set(['allOf', 'anyOf', 'oneOf', 'then', 'else'])
+/** Keywords whose value is data, or a condition whose meaning must not change. */
+const UNTOUCHED = new Set(['const', 'enum', 'default', 'example', 'examples', 'not', 'if'])
+
+/** The `readOnly` members a schema declares, itself or through `allOf`. */
+function readOnlyMembers(schema: unknown): string[] {
+  if (schema === null || typeof schema !== 'object') return []
+  const { properties, allOf } = schema as JsonSchema
+  const own = Object.entries(properties ?? {})
+    .filter(([, member]) => (member as JsonSchema | null)?.readOnly === true)
+    .map(([name]) => name)
+  return Array.isArray(allOf) ? [...own, ...allOf.flatMap(readOnlyMembers)] : own
+}
 
 /**
- * A copy of an input schema without its `readOnly` members in `required`: in
- * OpenAPI they are required in responses only, so a request may leave them out.
+ * A copy of a request body schema without its `readOnly` members in `required`:
+ * in OpenAPI they are required in responses only, so a request may leave them out.
  */
-function optionalReadOnly(schema: unknown): unknown {
-  if (Array.isArray(schema)) return schema.map(optionalReadOnly)
+function optionalReadOnly(schema: unknown, outer: string[] = []): unknown {
+  if (Array.isArray(schema)) return schema.map((member) => optionalReadOnly(member, outer))
   if (schema === null || typeof schema !== 'object') return schema
-  const out: Record<string, unknown> = Object.fromEntries(
-    Object.entries(schema).map(([key, value]) => [
-      key,
-      DATA_KEYWORDS.has(key) ? value : optionalReadOnly(value),
-    ]),
+  const readOnly = [...outer, ...readOnlyMembers(schema)]
+  return Object.fromEntries(
+    Object.entries(schema).map(([key, value]) => {
+      if (UNTOUCHED.has(key)) return [key, value]
+      if (key === 'required' && Array.isArray(value)) {
+        return [key, value.filter((name) => !readOnly.includes(name))]
+      }
+      if (SCHEMA_MAPS.has(key) && value !== null && typeof value === 'object') {
+        const members = Object.entries(value)
+        return [key, Object.fromEntries(members.map(([n, m]) => [n, optionalReadOnly(m)]))]
+      }
+      return [key, optionalReadOnly(value, SAME_OBJECT.has(key) ? readOnly : [])]
+    }),
   )
-  const { properties, required } = out
-  if (Array.isArray(required) && properties !== null && typeof properties === 'object') {
-    out.required = required.filter((name) => {
-      const member = Object.getOwnPropertyDescriptor(properties, String(name))?.value
-      return (member as { readOnly?: unknown } | undefined)?.readOnly !== true
-    })
-  }
-  return out
+}
+
+/** The resolved schema of the JSON body, as a request has to satisfy it. */
+function requestBodySchema(op: Operation, doc: OpenApiDoc): JsonSchema | undefined {
+  const schema = op.requestBody?.content?.['application/json']?.schema
+  return schema && (optionalReadOnly(resolveRefs(schema, doc)) as JsonSchema)
 }
 
 function buildOutputSchema(op: Operation, doc: OpenApiDoc): JsonSchema {
@@ -330,11 +355,8 @@ function buildZodInput(op: Operation, doc: OpenApiDoc): z.ZodTypeAny {
     const resolved = param.schema ? (resolveRefs(param.schema, doc) as JsonSchema) : undefined
     fields.push([param.name, jsonTypeToZod(resolved), param.required === true])
   }
-  const bodySchema = op.requestBody?.content?.['application/json']?.schema
   if (op.requestBody) {
-    const body = bodySchema
-      ? jsonTypeToZod(resolveRefs(bodySchema, doc) as JsonSchema)
-      : z.unknown()
+    const body = jsonTypeToZod(requestBodySchema(op, doc))
     fields.push(['body', body, op.requestBody.required === true])
   }
   return objectValidator(fields)
@@ -500,7 +522,8 @@ function signedInputValidator(
     signed ??= compile()
     const checked = parsed.success ? signed.safeParse(value) : parsed
     if (parsed.success && checked.success) return parsed.data
-    for (const issue of checked.error?.issues ?? []) {
+    // Zod lists every problem, and a long list of wrong items has thousands.
+    for (const issue of checked.error?.issues.slice(0, 50) ?? []) {
       ctx.issues.push({ ...issue, input: value } as z.core.$ZodRawIssue)
     }
     return z.NEVER
