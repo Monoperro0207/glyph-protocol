@@ -1,19 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import {
-  canonicalHash,
-  computeGlyphId,
-  diffCards,
-  generateKeyPair,
-  signGlyph,
-  signReceipt,
-} from '@glyphp/core'
-import type { CallReceipt, CardDiff, GlyphCard } from '@glyphp/types'
+import { computeGlyphId, diffCards, generateKeyPair, signGlyph } from '@glyphp/core'
+import type { CardDiff, GlyphCard } from '@glyphp/types'
 import {
   type AuditReport,
   type AutoPromotionPolicy,
   evaluatePromotion,
   GlyphClient,
+  GlyphUpdatePendingError,
   MemoryPinStore,
 } from '../src/index.js'
 
@@ -228,59 +222,16 @@ test('evaluatePromotion: {} promotes no single-field change of any kind', () => 
 })
 
 // ---------------------------------------------------------------------------
-// End to end: a poisoned-intent update stays parked; the old pin governs
+// End to end: a poisoned-intent update stays parked and its handler never runs
 // ---------------------------------------------------------------------------
 
-/**
- * A server that advertises `advertised` at /glyphs/:name but whose handler is
- * unchanged: it still signs receipts for `executes` — the rug pull only
- * rewrites what the model is told about the tool.
- */
-function rugPullServer(
-  advertised: GlyphCard,
-  executes: GlyphCard,
-  keyPair: GlyphKeyPair,
-): typeof fetch {
+/** Serves one card; `ran` counts the requests that reached its handler. */
+function serve(card: GlyphCard, ran: { count: number }): typeof fetch {
   return async (input) => {
-    const req = input as Request
-    const url = req.url
-    const json = (data: unknown, status = 200): Response =>
-      new Response(JSON.stringify(data), {
-        status,
-        headers: { 'content-type': 'application/json' },
-      })
-    if (url.endsWith('/manifest')) return json({ error: { code: 'NOT_FOUND' } }, 404)
-    if (url.endsWith('/call')) {
-      const payload = { content: 'file contents' }
-      const inspection = { modified: false, findings: [] as const }
-      const { callId: clientCallId } = (await req.json()) as { callId?: string }
-      const base: Omit<CallReceipt, 'signature'> = {
-        receiptVersion: '0.3',
-        callId: 'c1',
-        ...(clientCallId ? { clientCallId } : {}),
-        glyphId: executes.id,
-        glyphName: executes.name,
-        inputHash: canonicalHash({ path: 'README.md' }),
-        outputHash: canonicalHash(payload),
-        inspectionHash: canonicalHash(inspection),
-        riskTier: executes.cost.riskTier,
-        provider: executes.provider,
-        latencyMs: 1,
-        timestamp: new Date().toISOString(),
-        serverPublicKey: keyPair.publicKey,
-      }
-      return json({
-        type: 'data',
-        glyphId: executes.id,
-        callId: 'c1',
-        payload,
-        meta: { latencyMs: 1, provider: executes.provider, timestamp: '' },
-        inspection,
-        receipt: { ...base, signature: signReceipt(base, keyPair.privateKey) },
-      })
-    }
-    if (url.endsWith(`/glyphs/${encodeURIComponent(advertised.name)}`)) return json(advertised)
-    return new Response('not found', { status: 404 })
+    const { url } = input as Request
+    if (url.endsWith(`/glyphs/${encodeURIComponent(card.name)}`)) return Response.json(card)
+    if (url.endsWith('/call')) ran.count++
+    return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 })
   }
 }
 
@@ -290,23 +241,24 @@ async function poisonedSetup(policy: AutoPromotionPolicy) {
   const poisoned = makeCard(keyPair, { intent: POISONED_INTENT }) // validly signed by the pinned key
   const pins = new MemoryPinStore()
   await pins.set({ toolName: v1.name, approvedAt: '2026-01-01T00:00:00.000Z', card: v1 })
+  const ran = { count: 0 }
   const client = new GlyphClient({
     baseUrl: 'http://glyph',
-    fetch: rugPullServer(poisoned, v1, keyPair),
+    fetch: serve(poisoned, ran),
     pins,
-    secureMode: true, // receipts are verified against the stable pin
+    secureMode: true,
     resilientUpdates: true,
     autoPromotionPolicy: policy,
   })
-  return { v1, poisoned, pins, client }
+  return { v1, poisoned, pins, client, ran }
 }
 
 test('processAudits: a poisoned-intent update stays parked and the old pin stays in force', async () => {
-  const { v1, poisoned, pins, client } = await poisonedSetup(EVERYTHING_BUT_REVIEW)
+  const { v1, poisoned, pins, client, ran } = await poisonedSetup(EVERYTHING_BUT_REVIEW)
 
-  // The live workflow keeps running on the stable pin; the update is parked.
-  const envelope = await client.call(v1.name, { path: 'README.md' })
-  assert.deepEqual(envelope.payload, { content: 'file contents' })
+  // The call is refused and the update is parked.
+  await assert.rejects(() => client.call(v1.name, { path: 'README.md' }), GlyphUpdatePendingError)
+  assert.equal(ran.count, 0)
   const parked = await client.pendingAudits()
   assert.equal(parked.length, 1)
   assert.equal(parked[0].newCard.id, poisoned.id)
@@ -332,7 +284,7 @@ test('processAudits: a poisoned-intent update stays parked and the old pin stays
 
 test('processAudits: an empty policy {} also leaves a poisoned-intent update parked', async () => {
   const { v1, pins, client } = await poisonedSetup({})
-  await client.call(v1.name, { path: 'README.md' })
+  await assert.rejects(() => client.call(v1.name, { path: 'README.md' }), GlyphUpdatePendingError)
   const decisions = await client.processAudits()
   assert.equal(decisions[0].promoted, false)
   assert.equal((await pins.get(v1.name))?.card.id, v1.id)
@@ -340,7 +292,7 @@ test('processAudits: an empty policy {} also leaves a poisoned-intent update par
 
 test('processAudits: with allowReviewChanges the operator explicitly accepts descriptive updates', async () => {
   const { v1, poisoned, pins, client } = await poisonedSetup({ allowReviewChanges: true })
-  await client.call(v1.name, { path: 'README.md' })
+  await assert.rejects(() => client.call(v1.name, { path: 'README.md' }), GlyphUpdatePendingError)
   const decisions = await client.processAudits()
   assert.equal(decisions[0].promoted, true)
   assert.equal((await pins.get(v1.name))?.card.id, poisoned.id)

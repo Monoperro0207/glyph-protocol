@@ -159,25 +159,61 @@ The reference client realizes the model as follows:
    change (refused, or parked under §6.1). Trust-on-first-use (`tofu`) likewise
    pins a new tool only when its signature verifies.
 
-   With a pin store, the provider-trust and attestation gates judge the
-   **pinned** card, the one `call()` runs and verifies receipts against, never
-   a freshly fetched or parked card. Under `requireAttestation: 'danger'`, a
-   `cost.riskTier` other than `safe` or `caution` (an unknown value, another
-   letter case, or none) counts as `danger`.
+   With a pin store, the provider-trust, attestation and key-revocation gates
+   judge the **pinned** card, the one `call()` names in the request and verifies
+   receipts against, never a freshly fetched or parked card. Under
+   `requireAttestation: 'danger'`, a `cost.riskTier` other than `safe` or
+   `caution` (an unknown value, another letter case, or none) counts as
+   `danger`.
+
+   With provider trust enabled, the `policies` of the provider's trust entry
+   apply on top of the client's own settings. They can tighten them, never
+   loosen them: `allowedRiskTiers` (when not empty) refuses a card whose tier
+   is not listed, unknown tiers included; `requireAttestation` applies when it
+   is stricter than the client's; `requireReceiptVerification: true` requires
+   a receipt that verifies against the judged card, whatever the client's
+   setting. A malformed policy value counts as the strictest one.
+
+   With a key registry configured, a card signed by a revoked key is refused
+   before anything is sent (RFC-0001 §3). A key the registry does not list
+   proceeds. A lookup that fails stops the call. A registry served by the tool
+   server itself covers a provider that revokes its own key; it does not
+   protect against whoever controls that server, who can publish no registry or
+   one that omits the key. An independent source does.
 
    No automatic path (`tofu`, `autoApproveReviewChanges`, autonomous
    promotion in §6.1) pins a card unless it carries a signature that
    verifies. `approveCard()`, the human step, requires one too.
+
+The gate compares the pin with the card the client last fetched, and the
+server can be redeployed after that. To close this window, `call()` sends the
+approved card's id as `expectedGlyphId`; a server that now has another card
+answers `409 GLYPH_CHANGED` without running it ([`protocol.md` §4](protocol.md#4-endpoints)).
+The client then forgets the fetched card, so the next `call()` judges the new
+one. A server that predates the field ignores it and runs its current handler:
+receipt verification still rejects that output in `secureMode`, but the side
+effects of that one call have happened.
 
 A consumer MAY surface a `new`/`changed` tool to a human or an agent for
 *inspection*; it MUST NOT *execute* it until it is `approved`.
 
 ### 6.1 Resilient updates and autonomous promotion
 
-The reference client offers an opt-in alternative to step 5's refusal. With
-`resilientUpdates`, a `changed` tool that has a pin is not refused: the new
-card is parked in a pending-audit queue and `call()` keeps running the last
-approved card. The parked card is never executed and never pinned on arrival.
+The reference client offers an opt-in way to recover from step 5's refusal
+without a human. With `resilientUpdates`, when a pinned tool is `changed`, the
+new card is parked in a pending-audit queue and `call()` throws
+`GlyphUpdatePendingError` (a `GlyphNotApprovedError`) without sending the
+request. The parked card is never executed and never pinned on arrival.
+
+The approved version is not run in its place, because it cannot be: a server
+has one version of a tool per name, and a request sent now would run the new,
+unaudited handler and its side effects. The tool is therefore unavailable to
+this consumer until one of these happens:
+
+- the update is promoted under the operator's policy, as described below;
+- a human approves it with `approveCard()`;
+- the server serves the approved card again. The client judges a changed card
+  on a fresh fetch, never on its session cache, so it notices.
 
 `processAudits()` (and the background runner that calls it) snapshots each
 parked entry and re-verifies the snapshot: the card's signature and content
@@ -248,7 +284,7 @@ compare-and-set; the reference client does not use `update()` yet.
 Pinning governs what is *executed*, not every description the model reads.
 The shipped framework integrations and the MCP bridge build tool descriptions
 from the unsigned `/lexicon` entry or a freshly fetched card, so the model can
-read a new, unapproved description while calls still run the pinned card.
+read a new, unapproved description of a tool whose calls are being refused.
 
 ## 7. Signed update manifest
 

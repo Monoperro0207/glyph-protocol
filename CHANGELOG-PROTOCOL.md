@@ -5,6 +5,15 @@ CHANGELOGs in each `packages/*/CHANGELOG.md`. The wire version is the
 `PROTOCOL_VERSION` constant in `@glyphp/types` — clients and servers must
 agree on it at the handshake.
 
+## 1.0 — 2026-12-29 update: a call can name the card it expects; one genesis per key registry
+
+Wire protocol stays `1.0`. Card ids, hashes and signatures are unchanged.
+
+- **`expectedGlyphId` and `GLYPH_CHANGED`** ([`spec/protocol.md` §4](spec/protocol.md#4-endpoints)). `POST /glyphs/:name/call` accepts the id of the card the caller approved. A server whose current card has another id answers `409 GLYPH_CHANGED` and runs nothing. Servers that predate the field ignore it, so clients still check the receipt.
+- **Changed tools are not called** ([`spec/update-governance.md` §6.1](spec/update-governance.md#61-resilient-updates-and-autonomous-promotion)). `resilientUpdates` parks the new card and refuses the call. It used to send it, which ran the unapproved version.
+- **Key registries have exactly one genesis** ([RFC-0001 §3](spec/rfcs/RFC-0001-key-registry.md#3-verification)). Every entry must chain back to it, fingerprints are unique, and a revocation applies whatever the evaluation time. A registry that already followed RFC-0001 is unaffected.
+- **Error schema.** `glyph-error.schema.json` adds `GLYPH_CHANGED` and three codes servers already returned: `CONFIRMATION_BACKLOG_FULL`, `INSUFFICIENT_SCOPE` and `PAYLOAD_TOO_LARGE`.
+
 ## 1.0 — 2026-12-21 update: the Go SDK hashes U+2028 and U+2029 as JCS requires
 
 Wire protocol stays `1.0`. The canonical form in [`spec/protocol.md` §8.1](spec/protocol.md#81-canonical-form-jcs-rfc-8785) is unchanged; this brings the Go SDK into line with it.

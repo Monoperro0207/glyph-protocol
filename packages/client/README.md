@@ -24,9 +24,9 @@ first to obtain a single-use confirmation token, then pass it to `call()`.
 
 `GlyphClient.production(options)` builds a client with the recommended hardened
 defaults so the safe configuration is the easy path — `secureMode`,
-`verifyReceipts`, no auto-approval of card changes, and no trust-on-first-use. A
-`PinStore` is **required** (it throws if missing); every default stays
-overridable.
+`verifyReceipts`, no auto-approval of card changes, no trust-on-first-use, and a
+check for revoked signing keys. A `PinStore` is **required** (it throws if
+missing); every default stays overridable.
 
 ```typescript
 import { GlyphClient, FilePinStore } from '@glyphp/client'
@@ -37,17 +37,44 @@ const client = GlyphClient.production({
 })
 ```
 
-## Card caching within a session
+## When an approved tool changes
 
-The client caches each card in memory the first time it fetches it and does
-**not** invalidate that cache for the lifetime of the client instance. This is
-deliberate: the trust model treats a card change as an *event to detect at a
-boundary* (the pin gate, `diffCards`, update manifests), not something to pick
-up silently mid-session — a server rotating a card under an in-flight session
-should not be able to change what you call without re-approval. If you need to
-observe a server-side card change within one process, create a fresh
-`GlyphClient` (or re-approve through the pin workflow, which always operates
-on the freshly fetched card).
+With a `PinStore`, `call()` refuses a tool whose card changed since you approved
+it, before sending anything (`GlyphNotApprovedError`, with the `diff`).
+`resilientUpdates: true` also parks the new card for audit and throws
+`GlyphUpdatePendingError`, so `autoPromotionPolicy` can bring the tool back
+without a human. The old version does not keep running: a server has one version
+of a tool per name. See
+[`examples/07-resilient-update`](https://github.com/Monoperro0207/glyph-protocol/tree/main/examples/07-resilient-update).
+
+An approved card is cached in memory for the life of the client. If the server
+is redeployed after that, the call carries the approved id (`expectedGlyphId`)
+and the server refuses it with `409 GLYPH_CHANGED` (a `GlyphRequestError`); the
+next call fetches the card again and goes through the gate above. Servers older
+than that field ignore it and run the new version once. `secureMode` then
+rejects the output, but cannot undo its side effects.
+
+## Provider policies
+
+With `trust: { enabled: true }`, the `policies` in a provider's trust entry are
+enforced on every call: `allowedRiskTiers`, `requireAttestation` and
+`requireReceiptVerification`. They can only tighten the client's own settings.
+
+## Revoked signing keys
+
+`keyRegistry` makes `call()` refuse a tool signed by a revoked key
+(`GlyphKeyRevokedError`) before sending anything:
+
+- `'server'`, the default in `GlyphClient.production()`, reads the server's own
+  `GET /keys`. Servers without that endpoint keep working. Any other failure
+  stops the call.
+- a `KeyRegistrySource` from `@glyphp/core`, such as `HttpKeyRegistry` or
+  `FileKeyRegistry`, reads a registry from somewhere else.
+- `false`, the default of `new GlyphClient()`, does not check.
+
+A registry served by the tool server helps when the provider revokes its own
+key. It does not protect you from someone who controls that server, who can
+publish no registry or a different one. For that, use an independent source.
 
 ## Rendering tool output for an LLM
 

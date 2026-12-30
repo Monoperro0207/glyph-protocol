@@ -4,15 +4,17 @@
  * Tells the whole story of what happens when a tool a running agent depends on
  * ships a new card, with every layer we built in motion:
  *
- *   1. fail-to-last-known-good — the live workflow keeps calling the last
- *      stable, signed, approved card; the update never blocks it.
+ *   1. fail closed — the call that meets the update is refused before it is
+ *      sent. The server has only one version of the tool, the new one, so
+ *      sending the call would run code nobody approved.
  *   2. quarantine — the unaudited new card is parked in a pending-audit queue,
  *      never executed and never pinned on arrival.
  *   3. autonomous audit — a background runner re-verifies the new card
- *      (signature, diff) on its own, while the workflow runs.
+ *      (signature, diff) on its own.
  *   4. policy-gated promotion — the audited card is promoted only if it
- *      satisfies the operator's AutoPromotionPolicy. The default promotes
- *      nothing; promotion is an explicit opt-in.
+ *      satisfies the operator's AutoPromotionPolicy, and then calls work
+ *      again without a human. The default promotes nothing; promotion is an
+ *      explicit opt-in.
  *   5. tamper rejection — a forged/altered update can never be promoted, no
  *      matter how permissive the policy is.
  *
@@ -23,6 +25,7 @@
 import { pathToFileURL } from 'node:url'
 import {
   GlyphClient,
+  GlyphUpdatePendingError,
   MemoryPendingAuditQueue,
   MemoryPinStore,
   type PendingAuditEntry,
@@ -76,8 +79,8 @@ function breakingUpdate(keyPair: KeyPair): GlyphCard {
   })
 }
 
-/** An in-process transport that serves `card` and answers calls. No network. */
-function serve(card: GlyphCard, hits?: { calls: number }): typeof fetch {
+/** An in-process transport that serves `card` and runs its calls. No network. */
+function serve(card: GlyphCard, handler?: { runs: number }): typeof fetch {
   return (async (input: Request | string | URL) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     const json = (data: unknown, status = 200): Response =>
@@ -87,7 +90,7 @@ function serve(card: GlyphCard, hits?: { calls: number }): typeof fetch {
       })
     if (url.endsWith('/manifest')) return json({ error: { code: 'NOT_FOUND' } }, 404)
     if (url.endsWith('/call')) {
-      if (hits) hits.calls++
+      if (handler) handler.runs++
       return json({
         type: 'data',
         glyphId: card.id,
@@ -107,13 +110,13 @@ const noop = (): void => {}
 export interface WorkflowTrace {
   v1Id: string
   legitV2Id: string
-  /** The call issued while the update was pending resolved without throwing. */
-  liveCallSucceeded: boolean
-  /** Calls the transport actually served during the update window. */
-  callsServedDuringUpdate: number
+  /** The call that met the update was refused with GlyphUpdatePendingError. */
+  callRefusedWhilePending: boolean
+  /** Times the new version's handler ran before it was promoted — must be 0. */
+  runsWhilePending: number
   /** The new card was parked in the audit queue (never executed on arrival). */
   quarantinedCardId: string | null
-  /** The pin governing the tool while the update was pending — must be v1. */
+  /** The pin while the update was pending — must still be v1. */
   pinWhilePending: string
   /** Conservative default policy promotes nothing — pin stays v1. */
   conservativePromoted: boolean
@@ -121,6 +124,8 @@ export interface WorkflowTrace {
   /** A sensible policy promotes the audited, legit breaking update. */
   policyPromoted: boolean
   pinAfterPromotion: string
+  /** The same call, repeated after the promotion, ran. */
+  callSucceededAfterPromotion: boolean
   /** A tampered update is rejected by the audit and never promoted. */
   tamperedSignatureValid: boolean
   tamperedPromoted: boolean
@@ -137,16 +142,16 @@ export async function runResilientUpdateWorkflow(
   log('── 1. A tool the agent already trusts ──────────────────────')
   log(`   refund-payment v1 approved and pinned  (${v1.id.slice(0, 16)}…)`)
 
-  // ---- Main story: live call during an update, then autonomous promotion ----
+  // ---- Main story: a call meets an update, then autonomous promotion ----
   const pins = new MemoryPinStore()
   const c1 = new GlyphClient({ baseUrl: 'http://glyph', fetch: serve(v1), pins })
   await c1.approveCard(await c1.getCard(v1.name))
 
   let quarantined: PendingAuditEntry | null = null
-  const hits = { calls: 0 }
+  const v2Handler = { runs: 0 }
   const client = new GlyphClient({
     baseUrl: 'http://glyph',
-    fetch: serve(legitV2, hits), // the provider has deployed the breaking v2
+    fetch: serve(legitV2, v2Handler), // the provider has deployed the breaking v2
     pins,
     resilientUpdates: true,
     autoPromotionPolicy: { allowBreaking: true }, // operator opts in to audited breaking updates
@@ -158,16 +163,18 @@ export async function runResilientUpdateWorkflow(
   log('\n── 2. The provider ships a BREAKING update ─────────────────')
   log('   v2 adds a required `amount` field — schema-incompatible with v1.')
 
-  // The live workflow calls the tool while the update is in flight. With
-  // resilientUpdates on, ensureApproved() parks the new card and serves the
-  // stable pin instead of throwing — the workflow never blocks.
-  const envelope = await client.call(v1.name, {})
-  const liveCallSucceeded = (envelope.payload as { refunded?: boolean }).refunded === true
-  // Read the pin *before* any audit runs: nothing has promoted v2 yet, so the
-  // tool is still governed by the stable v1. The unaudited card was never run.
+  // The agent calls the tool. The server no longer has v1, so the client parks
+  // v2 for audit and refuses the call without sending it.
+  const refusal: unknown = await client.call(v1.name, {}).then(
+    () => undefined,
+    (e) => e,
+  )
+  const callRefusedWhilePending = refusal instanceof GlyphUpdatePendingError
+  // Read both *before* any audit runs: nothing has promoted v2 yet.
+  const runsWhilePending = v2Handler.runs
   const pinWhilePending = (await pins.get(v1.name))?.card.id ?? '(none)'
-  log(`   call() returned ${JSON.stringify(envelope.payload)} — workflow never blocked.`)
-  log(`   governing pin is still v1 (${pinWhilePending.slice(0, 16)}…) — v2 was NOT executed.`)
+  log(`   call() refused: ${callRefusedWhilePending}. v2's handler ran ${runsWhilePending} times.`)
+  log(`   the pin is still v1 (${pinWhilePending.slice(0, 16)}…).`)
   log(
     `   v2 parked in the audit queue: ${(quarantined as PendingAuditEntry | null) ? 'yes' : 'no'}`,
   )
@@ -180,6 +187,9 @@ export async function runResilientUpdateWorkflow(
   const policyPromoted = promotion[0]?.promoted === true
   log(`   signature re-verified, diff classified (breaking), policy allows breaking.`)
   log(`   → promoted: ${policyPromoted}. Pin is now v2 (${pinAfterPromotion.slice(0, 16)}…).`)
+  const envelope = await client.call(v1.name, { amount: 1 })
+  const callSucceededAfterPromotion = (envelope.payload as { refunded?: boolean }).refunded === true
+  log(`   call() works again: ${JSON.stringify(envelope.payload)}`)
 
   // ---- Contrast: the conservative default promotes nothing ----
   log('\n── 4. Same update, default policy → stays quarantined ──────')
@@ -207,7 +217,8 @@ export async function runResilientUpdateWorkflow(
   const conservativePromoted = consDecisions[0]?.promoted === true
   const pinAfterConservative = (await consPins.get(v1.name))?.card.id ?? '(none)'
   log(`   promoted: ${conservativePromoted} — default policy requires explicit opt-in.`)
-  log(`   pin held at v1 (${pinAfterConservative.slice(0, 16)}…); update awaits human approval.`)
+  log(`   pin held at v1 (${pinAfterConservative.slice(0, 16)}…); calls stay refused until`)
+  log('   a human approves v2 or the provider goes back to v1.')
 
   // ---- Security: a tampered update is never promoted, even fully permissive ----
   log('\n── 5. A TAMPERED update, fully permissive policy → rejected ─')
@@ -241,14 +252,15 @@ export async function runResilientUpdateWorkflow(
   return {
     v1Id: v1.id,
     legitV2Id: legitV2.id,
-    liveCallSucceeded,
-    callsServedDuringUpdate: hits.calls,
+    callRefusedWhilePending,
+    runsWhilePending,
     quarantinedCardId: (quarantined as PendingAuditEntry | null)?.newCard.id ?? null,
     pinWhilePending,
     conservativePromoted,
     pinAfterConservative,
     policyPromoted,
     pinAfterPromotion,
+    callSucceededAfterPromotion,
     tamperedSignatureValid,
     tamperedPromoted,
     pinAfterTamper,

@@ -174,9 +174,9 @@ for which client adapters are stable today vs. pending verification.
   native Python protocol test. Reproducible in Docker. See the audit report
   at [`spec/tests/hermes-deepseek.md`](spec/tests/hermes-deepseek.md)
 - [`07-resilient-update`](examples/07-resilient-update) — what happens when a
-  tool ships a new card mid-flight: fail-to-last-known-good, quarantine,
-  autonomous audit, policy-gated promotion, and tamper rejection — narrated as a
-  runnable demo and asserted by a test
+  tool ships a new card mid-flight: the call is refused before it is sent, then
+  quarantine, autonomous audit, policy-gated promotion, and tamper rejection —
+  narrated as a runnable demo and asserted by a test
 - [`08-attestation-gate`](examples/08-attestation-gate) — the
   `requireAttestation` gate end to end: an unattested `danger` tool is refused, a
   `container-digest` matching the consumer's pinned digest opens the gate, and an

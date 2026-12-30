@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { AttestationVerifier } from '@glyphp/core'
+import type { AttestationVerifier, KeyRegistrySource } from '@glyphp/core'
 import {
   AttestationVerifierRegistry,
   canonicalHash,
@@ -18,6 +18,7 @@ import type {
   HandshakeResponse,
   LexiconEntry,
   Pin,
+  ProviderPolicies,
   PublicProvidersRegistry,
   SealedEnvelope,
   UpdateManifest,
@@ -30,6 +31,7 @@ import { checkPendingDiff, diffExplainsContent } from './pending-diff.js'
 import type { PinStore } from './pins.js'
 import type { AuditDecision, AutoPromotionPolicy } from './promotion-policy.js'
 import { evaluatePromotion, riskTierRank } from './promotion-policy.js'
+import { ServerKeys } from './server-keys.js'
 import { ProviderTrustResolver } from './trust.js'
 import { receiptMatchesEnvelope, verifyEnvelope } from './verify-envelope.js'
 
@@ -95,17 +97,42 @@ export class GlyphRevokedError extends Error {
 }
 
 /**
+ * Thrown by call() when `keyRegistry` reports that the key that signed the
+ * tool's card was revoked (RFC-0001). Nothing was sent. A revocation is
+ * permanent: the provider has to publish the tool under a new key, and that
+ * card needs its own approval.
+ */
+export class GlyphKeyRevokedError extends Error {
+  readonly toolName: string
+  readonly publicKey: string
+  /** The reason the registry gives, as published. Untrusted text, so not in the message. */
+  readonly reason?: string
+  constructor(toolName: string, publicKey: string, reason?: string) {
+    super(
+      `The key that signed "${toolName}" was revoked: the call was not sent. Approve the tool again once the provider serves it under a new key`,
+    )
+    this.name = 'GlyphKeyRevokedError'
+    this.toolName = toolName
+    this.publicKey = publicKey
+    this.reason = reason
+  }
+}
+
+/**
  * Thrown by call() when trust enforcement is active and the provider is
- * unknown or its signing key is not in the trusted set.
+ * unknown, its signing key is not in the trusted set, or its trust entry does
+ * not allow the tool's risk tier (`policies.allowedRiskTiers`).
  */
 export class GlyphTrustError extends Error {
   readonly provider: string
-  readonly reason: 'unknown_provider' | 'untrusted_key'
-  constructor(provider: string, reason: 'unknown_provider' | 'untrusted_key') {
+  readonly reason: 'unknown_provider' | 'untrusted_key' | 'risk_tier_not_allowed'
+  constructor(provider: string, reason: GlyphTrustError['reason'], riskTier?: string) {
     super(
       reason === 'unknown_provider'
         ? `Provider "${provider}" is not in the trust registry`
-        : `Provider "${provider}" signing key is not trusted`,
+        : reason === 'untrusted_key'
+          ? `Provider "${provider}" signing key is not trusted`
+          : `Provider "${provider}" is not allowed to run tools of risk tier "${riskTier}"`,
     )
     this.name = 'GlyphTrustError'
     this.provider = provider
@@ -122,16 +149,36 @@ export class GlyphNotApprovedError extends Error {
   readonly toolName: string
   readonly status: 'new' | 'changed'
   readonly diff?: CardDiff
-  constructor(toolName: string, status: 'new' | 'changed', diff?: CardDiff) {
+  constructor(toolName: string, status: 'new' | 'changed', diff?: CardDiff, message?: string) {
     super(
-      status === 'new'
-        ? `Tool "${toolName}" is not approved — review its card and call approveCard()`
-        : `Tool "${toolName}" changed since approval — review the diff and re-approve`,
+      message ??
+        (status === 'new'
+          ? `Tool "${toolName}" is not approved — review its card and call approveCard()`
+          : `Tool "${toolName}" changed since approval — review the diff and re-approve`),
     )
     this.name = 'GlyphNotApprovedError'
     this.toolName = toolName
     this.status = status
     this.diff = diff
+  }
+}
+
+/**
+ * Thrown by call() under `resilientUpdates` when the tool changed since
+ * approval. The new card is already parked in the pending-audit queue and no
+ * request was sent, so neither version of the tool ran. A server has only one
+ * version of a tool per name: there is no approved version left to call until
+ * the update is approved or promoted, or the server serves the old card again.
+ */
+export class GlyphUpdatePendingError extends GlyphNotApprovedError {
+  constructor(toolName: string, diff?: CardDiff) {
+    super(
+      toolName,
+      'changed',
+      diff,
+      `Tool "${toolName}" changed since approval: the update is queued for audit and the call was not sent. Review it with pendingAudits() and approveCard(), or let processAudits() promote it under an autoPromotionPolicy, then call again`,
+    )
+    this.name = 'GlyphUpdatePendingError'
   }
 }
 
@@ -212,7 +259,12 @@ interface AuditedEntry {
 
 /** Configuration for provider trust enforcement. See TRUSTREG-002. */
 export interface TrustConfig {
-  /** When true, every call() checks the provider against the trust registry. */
+  /**
+   * When true, every call() checks the provider against the trust registry and
+   * applies the `policies` of its entry. A policy can only tighten what the
+   * client already requires, never loosen it, and a malformed policy value is
+   * read as the strictest one.
+   */
   enabled: boolean
   /**
    * The resolver used to look up provider trust entries. When omitted,
@@ -245,9 +297,11 @@ export class GlyphClient {
   private trustEnabled: boolean
   private trustResolver?: ProviderTrustResolver
   private trustAllowUnknown: boolean
+  /** Where call() looks up whether a signing key was revoked, if anywhere. */
+  private keyRegistry?: Pick<KeyRegistrySource, 'resolve'>
   /** When true, a never-seen tool is auto-pinned on first use (trust-on-first-use). */
   private tofu: boolean
-  /** When true, a detected card change is parked for audit instead of throwing. */
+  /** When true, a detected card change is parked for audit before call() throws. */
   private resilientUpdates: boolean
   private pendingAuditQueue?: PendingAuditQueue
   private onPendingAudit?: (entry: PendingAuditEntry) => void
@@ -315,6 +369,25 @@ export class GlyphClient {
      */
     trust?: TrustConfig
     /**
+     * Where to look up revoked signing keys (RFC-0001). When set, call()
+     * refuses a tool whose card was signed by a revoked key, before sending
+     * anything. Only a revocation refuses: a key the registry does not list,
+     * or lists as expired, proceeds. A lookup that fails for any reason stops
+     * the call.
+     * - `false` (default): revocations are not checked.
+     * - `'server'` (default in {@link GlyphClient.production}): the registry
+     *   the server publishes at `GET /keys`, cached for its TTL (one hour at
+     *   most). A server that publishes none (404) proceeds; once this client
+     *   has seen one, a 404 stops the call. This covers a provider that
+     *   revokes its own key. It does not protect against an attacker who
+     *   controls the server: they can publish no registry, or one of their own
+     *   that does not mention the key.
+     * - a `KeyRegistrySource`: a registry from a place that attacker does not
+     *   control, such as an `HttpKeyRegistry` on another host (ideally with
+     *   its `genesisFingerprint` set) or a `FileKeyRegistry`.
+     */
+    keyRegistry?: KeyRegistrySource | 'server' | false
+    /**
      * Attestation verification policy. Controls whether tools must carry a
      * valid external attestation (Sigstore, SLSA, etc.) before execution.
      * - `'none'` (default): no attestation required — fully backward compatible.
@@ -332,12 +405,15 @@ export class GlyphClient {
      */
     attestationVerifiers?: AttestationVerifier[]
     /**
-     * Fail-to-last-known-good instead of fail-closed. When true, a tool whose
-     * card changed since approval is NOT rejected: the new card is parked in
-     * the {@link PendingAuditQueue} for later audit while call() keeps running
-     * the last approved (stable) pin. A never-pinned tool still throws — there
-     * is no stable version to fall back to. Defaults to `false`: the strict
-     * gate is unchanged. Requires a PinStore.
+     * Quarantine changed tools so they can recover without a human. When true
+     * and a tool's card changed since approval, the new card is parked in the
+     * {@link PendingAuditQueue} and call() throws GlyphUpdatePendingError
+     * without sending the request: a server has one version of a tool per name,
+     * so the approved version can no longer be called. The tool works again
+     * once the update is promoted under `autoPromotionPolicy` or approved, or
+     * when the server serves the approved card again. A never-pinned tool
+     * throws GlyphNotApprovedError and is not parked. Defaults to `false`: a
+     * changed tool throws GlyphNotApprovedError. Requires a PinStore.
      */
     resilientUpdates?: boolean
     /**
@@ -394,6 +470,12 @@ export class GlyphClient {
     this.trustEnabled = options.trust?.enabled ?? false
     this.trustResolver = options.trust?.resolver
     this.trustAllowUnknown = options.trust?.allowUnknownProviders ?? false
+    this.keyRegistry =
+      options.keyRegistry === 'server'
+        ? new ServerKeys(this.baseUrl, (url) =>
+            this.fetchImpl(new Request(url, { headers: this.buildHeaders(false) })),
+          )
+        : options.keyRegistry || undefined
     this.tofu = options.tofu ?? false
     this.resilientUpdates = options.resilientUpdates ?? false
     this.pendingAuditQueue =
@@ -424,6 +506,8 @@ export class GlyphClient {
    * - `autoApproveReviewChanges: false` — even descriptive card changes pause
    *   (also the constructor default; set here explicitly so it cannot drift).
    * - `tofu: false` — never auto-trust a tool on first sight.
+   * - `keyRegistry: 'server'` — refuse a tool whose signing key the server
+   *   lists as revoked at `GET /keys`; a server without that endpoint works.
    *
    * A {@link PinStore} is **required** (use a persistent `FilePinStore`); the
    * factory throws if it is missing rather than silently degrading. Provider
@@ -441,6 +525,7 @@ export class GlyphClient {
       verifyReceipts: true,
       autoApproveReviewChanges: false,
       tofu: false,
+      keyRegistry: 'server',
       ...options,
     })
   }
@@ -486,30 +571,36 @@ export class GlyphClient {
     options?: { confirmationToken?: string },
   ): Promise<SealedEnvelope & { payload: T }> {
     await this.ensureApproved(name)
-    await this.enforceTrust(name)
-    await this.ensureAttested(name)
+    // The card is read once: every gate judges it, the request names it and the
+    // receipt is held to it, even if the pin moves while the call is in flight.
+    const card = this.needsPolicyCard() ? await this.policyCard(name) : undefined
+    let policies: ProviderPolicies | undefined
+    if (card) {
+      policies = await this.enforceTrust(card)
+      await this.ensureAttested(name, card, policies?.requireAttestation)
+      await this.ensureKeyNotRevoked(name, card)
+    }
     const callId = randomUUID()
-    const envelope = await this.post<SealedEnvelope>(`/glyphs/${encodeURIComponent(name)}/call`, {
+    const envelope = await this.postCall(name, {
       input,
       callId,
       confirmationToken: options?.confirmationToken,
+      expectedGlyphId: card?.id,
     })
-    // In secureMode with receipt verification enabled (the default), validate
-    // the receipt against the pinned card before returning the payload. When a
-    // resilient update is parked for this tool, the stable pin — not the
-    // unaudited new card — governs: a server that actually swapped to the new
-    // card produces a receipt whose glyphId won't match the pin, so its output
-    // is rejected. The unaudited card's result never reaches the caller.
+    // A server that ignores `expectedGlyphId` may have run another card since
+    // this session cached ours. Look again before the next call is sent.
+    if (card && envelope.glyphId !== card.id) this.cardCache.delete(name)
+    // In secureMode with receipt verification enabled (the default), or when
+    // the provider's trust entry requires it whatever this client's settings,
+    // validate the receipt against the judged card before returning the payload.
     //
-    // The pin — never the session cache — is the reference. ensureApproved()
-    // leaves a pin on every path that reaches here, whereas the cache only
-    // holds signed cards: a card served without its signature still matches
-    // the pin by (id, publicKey) but is never cached, and must not turn
-    // verification into a no-op.
-    if (this.secureMode && this.verifyReceipts && this.pins) {
-      const pin = await this.pins.get(name)
-      if (!pin) throw new GlyphVerificationError(`Receipt for "${name}"`)
-      this.verifyReceipt(envelope, pin.card, callId)
+    // With a PinStore that is the pin, never the session cache: the cache only
+    // holds signed cards, and a card served without its signature still
+    // matches the pin by (id, publicKey) but must not turn verification into
+    // a no-op.
+    const required = policies?.requireReceiptVerification ?? false
+    if (card && (required !== false || (this.secureMode && this.verifyReceipts))) {
+      this.verifyReceipt(envelope, card, callId)
     } else if (this.verifyReceipts && envelope.receipt) {
       // Without a pin there is no approved key to hold the receipt to, so this
       // proves only that the receipt describes this payload and this call. It
@@ -695,14 +786,26 @@ export class GlyphClient {
   }
 
   /**
-   * Verifies a call receipt against the pinned card's key and content, and
-   * against the call it answers.
-   * Called during call() when secureMode is active and verifyReceipts is
-   * not explicitly disabled. Throws GlyphVerificationError on any mismatch.
+   * Verifies a call receipt against the judged card's key and content, and
+   * against the call it answers. Called during call() when secureMode is
+   * active and verifyReceipts is not explicitly disabled, or when the
+   * provider's policies require it. Throws GlyphVerificationError on any mismatch.
    */
   private verifyReceipt(envelope: SealedEnvelope, card: GlyphCard, callId: string): void {
     if (!verifyEnvelope(envelope, card, { callId })) {
       throw new GlyphVerificationError(`Receipt for "${card.name}"`)
+    }
+  }
+
+  /** Sends a call. On GLYPH_CHANGED, forgets the card so the next call judges the new one. */
+  private async postCall(name: string, body: unknown): Promise<SealedEnvelope> {
+    try {
+      return await this.post<SealedEnvelope>(`/glyphs/${encodeURIComponent(name)}/call`, body)
+    } catch (err) {
+      if (err instanceof GlyphRequestError && err.code === 'GLYPH_CHANGED') {
+        this.cardCache.delete(name)
+      }
+      throw err
     }
   }
 
@@ -716,25 +819,56 @@ export class GlyphClient {
   /**
    * Trust gate for call(): when trust is enabled, the provider must be
    * known to the trust registry and the card's signing key must be in the
-   * provider's trusted set. With a PinStore, the pinned card is judged (see
-   * {@link policyCard}).
+   * provider's trusted set and its risk tier allowed. Returns the provider's
+   * policies, whose other two settings are applied by call().
    */
-  private async enforceTrust(name: string): Promise<void> {
-    if (!this.trustEnabled) return
+  private async enforceTrust(card: GlyphCard): Promise<ProviderPolicies | undefined> {
+    if (!this.trustEnabled) return undefined
 
-    const card = await this.policyCard(name)
     const provider = card.provider
     const resolver = this.trustResolver ?? new ProviderTrustResolver({})
 
     const entry = await resolver.resolve(provider)
     if (!entry) {
-      if (this.trustAllowUnknown) return
+      if (this.trustAllowUnknown) return undefined
       throw new GlyphTrustError(provider, 'unknown_provider')
     }
 
     // The card's publicKey must be in the provider's trusted set.
     if (!card.publicKey || !entry.publicKeys.includes(card.publicKey)) {
       throw new GlyphTrustError(provider, 'untrusted_key')
+    }
+
+    // Trust entries are read from files and HTTP without a schema check, so a
+    // list that is not an array allows nothing instead of everything.
+    const tiers = entry.policies?.allowedRiskTiers
+    const tier = card.cost?.riskTier
+    if (tiers !== undefined && !(Array.isArray(tiers) && (!tiers.length || tiers.includes(tier)))) {
+      throw new GlyphTrustError(provider, 'risk_tier_not_allowed', String(tier))
+    }
+    return entry.policies
+  }
+
+  /**
+   * Revocation gate for call(): refuses a card signed by a key the configured
+   * registry lists as revoked. An unlisted key proceeds (RFC-0001 section 3),
+   * and so does a card without a key, which names nothing to look up. A lookup
+   * that fails stops the call: it cannot tell whether the key is still good.
+   */
+  private async ensureKeyNotRevoked(name: string, card: GlyphCard): Promise<void> {
+    if (!this.keyRegistry || !card.publicKey) return
+    let result: Awaited<ReturnType<KeyRegistrySource['resolve']>>
+    try {
+      result = await this.keyRegistry.resolve(card.publicKey)
+    } catch (err) {
+      const cause = err instanceof Error ? err.message : String(err)
+      throw new Error(
+        `Cannot check whether the key that signed "${name}" was revoked, so the call was not sent: ${cause}`,
+        { cause: err },
+      )
+    }
+    if (result.status === 'revoked') {
+      throw new GlyphKeyRevokedError(name, card.publicKey, result.reason)
     }
   }
 
@@ -753,12 +887,18 @@ export class GlyphClient {
     return card
   }
 
+  /** True when any gate of call() has to look at the tool's card. */
+  private needsPolicyCard(): boolean {
+    return Boolean(
+      this.pins || this.trustEnabled || this.requireAttestation !== 'none' || this.keyRegistry,
+    )
+  }
+
   /**
-   * The card the trust and attestation gates judge. With a PinStore it is the
-   * pinned card: ensureApproved() has just checked the served card against it,
-   * and it is what call() runs (receipts are verified against it), including
-   * while an unaudited update is parked under `resilientUpdates`. Without a
-   * PinStore it is the fetched card, checked by {@link fetchGateCard}.
+   * The card the trust, attestation and revocation gates judge. With a PinStore
+   * it is the pinned card: ensureApproved() has just checked the served card
+   * against it, and receipts are verified against it. Without a PinStore it is
+   * the fetched card, checked by {@link fetchGateCard}.
    */
   private async policyCard(name: string): Promise<GlyphCard> {
     if (!this.pins) return this.fetchGateCard(name)
@@ -771,16 +911,24 @@ export class GlyphClient {
   /**
    * Pin gate for call(): with a PinStore configured, a tool must have a pin
    * that still matches its current card. A new tool throws
-   * GlyphNotApprovedError. A changed tool throws (or, with resilientUpdates,
-   * is parked while the stable pin keeps running), whatever the diff says,
-   * unless `autoApproveReviewChanges` is set and the diff is review-only: then
-   * the pin is updated so execution resumes without human re-approval.
+   * GlyphNotApprovedError. A changed tool throws too (with resilientUpdates,
+   * a GlyphUpdatePendingError after parking the new card), whatever the diff
+   * says, unless `autoApproveReviewChanges` is set and the diff is review-only:
+   * then the pin is updated so execution resumes without human re-approval.
    */
   private async ensureApproved(name: string): Promise<void> {
     if (!this.pins) return
+    // Only a card that matches the pin may come from the session cache. Any
+    // other one is judged as the server serves it now, and is not kept, so a
+    // refused tool recovers as soon as the server is back on the approved card.
+    const cached = this.cardCache.get(name)
+    if (cached && (await this.inspectCard(cached)).status !== 'unchanged') {
+      this.cardCache.delete(name)
+    }
     const card = await this.fetchGateCard(name)
     const inspection = await this.inspectCard(card)
     if (inspection.status === 'unchanged') return
+    this.cardCache.delete(name)
     if (inspection.status === 'revoked') {
       throw new GlyphRevokedError(name, inspection.pin?.revokeReason)
     }
@@ -825,10 +973,10 @@ export class GlyphClient {
         return
       }
     }
-    // Resilient updates: a tool we have a stable pin for changed in a way that
-    // would otherwise block. Instead of breaking the workflow, park the new
-    // card for audit and keep running the stable pin. A 'new' tool has no
-    // stable version to fall back to, so it still throws below.
+    // Resilient updates: park the new card for audit, then refuse the call. It
+    // must not be sent: the server runs whatever version it has under this
+    // name, which is now the unaudited one. A 'new' tool has no pin to diff
+    // against, so it throws below without being parked.
     if (
       this.resilientUpdates &&
       inspection.status === 'changed' &&
@@ -844,10 +992,9 @@ export class GlyphClient {
       await this.pendingAuditQueue?.enqueue(entry)
       this.onPendingAudit?.(entry)
       // Autonomous layer: when the runner is active, audit + maybe promote in
-      // the background. call() is NOT blocked — it returns on the stable pin
-      // while verification happens behind it.
+      // the background, so a later call can run without a human.
       if (this.runnerActive) this.triggerBackgroundAudit()
-      return
+      throw new GlyphUpdatePendingError(name, inspection.diff)
     }
     throw new GlyphNotApprovedError(name, inspection.status, inspection.diff)
   }
@@ -1072,32 +1219,31 @@ export class GlyphClient {
   }
 
   /**
-   * Attestation gate for call(): when requireAttestation is not 'none',
-   * validates that the card carries a verifiable external attestation
-   * before execution. The policy controls which risk tiers require it:
+   * Attestation gate for call(): when requireAttestation is not 'none' (the
+   * stricter of the client's setting and the provider's policy), validates that
+   * the card carries a verifiable external attestation before execution. The
+   * policy controls which risk tiers require it:
    * under `'danger'`, a tier other than `safe` or `caution` (an unknown or
    * missing one included) counts as `danger`. With a PinStore, the pinned card
    * is judged (see {@link policyCard}).
    */
-  private async ensureAttested(name: string): Promise<void> {
-    if (this.requireAttestation === 'none') return
-
-    const card = await this.policyCard(name)
+  private async ensureAttested(
+    name: string,
+    card: GlyphCard,
+    providerPolicy: unknown,
+  ): Promise<void> {
+    const policy = stricterAttestation(this.requireAttestation, providerPolicy)
 
     // Determine whether attestation is required for this tool
     const required =
-      this.requireAttestation === 'all' ||
-      (this.requireAttestation === 'danger' &&
-        riskTierRank(card.cost?.riskTier) >= riskTierRank('danger'))
+      policy === 'all' ||
+      (policy === 'danger' && riskTierRank(card.cost?.riskTier) >= riskTierRank('danger'))
 
     if (!required) return
 
     // Card must carry an attestation
     if (!card.attestation) {
-      throw new GlyphAttestationError(
-        name,
-        `card has no attestation (policy: ${this.requireAttestation})`,
-      )
+      throw new GlyphAttestationError(name, `card has no attestation (policy: ${policy})`)
     }
 
     // Run all registered verifiers
@@ -1178,6 +1324,18 @@ function parseGlyphError(body: string): { code: string; details?: unknown } | un
   } catch {
     return undefined
   }
+}
+
+/**
+ * The stricter of the client's attestation setting and a provider's. The
+ * latter comes from an unchecked trust entry: an unknown value counts as 'all'.
+ */
+function stricterAttestation(
+  client: 'none' | 'danger' | 'all',
+  provider: unknown,
+): 'none' | 'danger' | 'all' {
+  if (provider === undefined || provider === 'none') return client
+  return provider === 'danger' && client !== 'all' ? 'danger' : 'all'
 }
 
 /** True when the card's canonical content hashes to its claimed id. */
