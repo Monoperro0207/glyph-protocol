@@ -610,7 +610,11 @@ export {
 } from './attestation.js'
 export type { CompileJsonSchemaOptions } from './json-schema-validator.js'
 export { compileJsonSchema, SchemaCompilationError } from './json-schema-validator.js'
-export type { KeyRegistrySource, ResolveResult } from './key-registry.js'
+export type {
+  KeyRegistrySource,
+  ResolveResult,
+  VerifyKeyRegistryOptions,
+} from './key-registry.js'
 export {
   buildKeyEntry,
   buildKeyRegistry,

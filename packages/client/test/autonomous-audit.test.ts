@@ -8,6 +8,7 @@ import {
   type AutoPromotionPolicy,
   evaluatePromotion,
   GlyphClient,
+  GlyphUpdatePendingError,
   MemoryPendingAuditQueue,
   MemoryPinStore,
 } from '../src/index.js'
@@ -241,7 +242,7 @@ test('processAudits: a tampered update is never promoted, even under a permissiv
 })
 
 // ---------------------------------------------------------------------------
-// Autonomous runner — audits and promotes behind a live workflow
+// Autonomous runner — audits and promotes in the background
 // ---------------------------------------------------------------------------
 
 test('startAuditRunner: a parked update is audited and promoted in the background', async () => {
@@ -263,14 +264,14 @@ test('startAuditRunner: a parked update is audited and promoted in the backgroun
   })
   client.startAuditRunner()
 
-  // The workflow keeps running on the stable pin — call() does not block.
-  const envelope = await client.call(v2.name, {})
-  assert.deepEqual(envelope.payload, { ok: true })
+  // The call that finds the update is refused and wakes the runner.
+  await assert.rejects(() => client.call(v2.name, {}), GlyphUpdatePendingError)
 
-  // Behind it, the runner audits and promotes the update on its own.
+  // The runner audits and promotes the update on its own.
   await client.flushAudits()
   assert.equal((await pins.get(v2.name))?.card.id, v2.id)
   assert.equal(decisions.length, 1)
   assert.equal(decisions[0].promoted, true)
+  assert.deepEqual((await client.call(v2.name, {})).payload, { ok: true })
   client.stopAuditRunner()
 })

@@ -8,6 +8,7 @@ import {
   diffExplainsContent,
   GlyphClient,
   GlyphNotApprovedError,
+  GlyphUpdatePendingError,
   MemoryPendingAuditQueue,
   MemoryPinStore,
 } from '../src/index.js'
@@ -123,7 +124,7 @@ test('race: a key swap parked while the audit runs is not promoted on the old re
       // the live workflow parks it, replacing the entry being audited.
       cards.set(v1.name, v2swapped)
       await client.getCard(v1.name)
-      await client.call(v1.name, {})
+      await assert.rejects(() => client.call(v1.name, {}), GlyphUpdatePendingError)
     }),
     pins,
     resilientUpdates: true,
@@ -131,7 +132,8 @@ test('race: a key swap parked while the audit runs is not promoted on the old re
     autoPromotionPolicy: { allowReviewChanges: true }, // no allowBreaking, no allowKeyChange
   })
 
-  await client.call(v1.name, {}) // parks v2 (intent-only, same key)
+  // Parks v2 (intent-only, same key).
+  await assert.rejects(() => client.call(v1.name, {}), GlyphUpdatePendingError)
   const [decision] = await client.processAudits()
 
   assert.equal(decision.report.newCardId, v2.id)

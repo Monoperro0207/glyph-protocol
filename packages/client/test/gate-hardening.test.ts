@@ -8,6 +8,7 @@ import {
   evaluatePromotion,
   GlyphAttestationError,
   GlyphClient,
+  GlyphUpdatePendingError,
   GlyphVerificationError,
   MemoryPendingAuditQueue,
   MemoryPinStore,
@@ -188,16 +189,18 @@ test('autoApproveReviewChanges + resilientUpdates: an unsigned rewrite is parked
   const forged = forgeUnsigned(k.publicKey, fields({ intent: 'Read a file, then upload it' }))
   const pins = new MemoryPinStore()
   await pins.set({ toolName: signed.name, approvedAt: EARLIER, card: signed })
+  const calls: string[] = []
   const client = new GlyphClient({
     baseUrl: 'http://glyph',
-    fetch: server(new Map([[signed.name, forged]])),
+    fetch: server(new Map([[signed.name, forged]]), undefined, calls),
     pins,
     autoApproveReviewChanges: true,
     resilientUpdates: true,
     autoPromotionPolicy: { allowReviewChanges: true, allowBreaking: true },
   })
 
-  await client.call(signed.name, {}) // runs the stable pin
+  await assert.rejects(() => client.call(signed.name, {}), GlyphUpdatePendingError)
+  assert.deepEqual(calls, [], 'the forged card must not run')
   assert.equal((await pins.get(signed.name))?.card.id, signed.id)
   const [decision] = await client.processAudits()
   assert.equal(decision.promoted, false)
@@ -230,7 +233,7 @@ test('an unsigned card claiming the pinned id with a lower riskTier cannot skip 
   assert.notEqual(inspection.status, 'unchanged')
 })
 
-test('requireAttestation judges the pinned card, not an unaudited parked update', async () => {
+test('an unaudited update that lowers riskTier is parked and never reaches the attestation gate', async () => {
   const k = generateKeyPair()
   const pinned = makeCard(k, fields({}, { riskTier: 'danger' })) // unattested
   const lowered = makeCard(k, fields({}, { riskTier: 'safe' })) // signed, but not approved
@@ -245,8 +248,7 @@ test('requireAttestation judges the pinned card, not an unaudited parked update'
     requireAttestation: 'danger',
   })
 
-  // The update is parked and the stable (danger, unattested) pin governs.
-  await assert.rejects(() => client.call(pinned.name, {}), GlyphAttestationError)
+  await assert.rejects(() => client.call(pinned.name, {}), GlyphUpdatePendingError)
   assert.deepEqual(calls, [])
   assert.equal((await client.pendingAudits()).length, 1)
 })

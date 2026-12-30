@@ -1,10 +1,9 @@
 import type { CardDiff, GlyphCard } from '@glyphp/types'
 
 /**
- * A tool update that was detected but not yet audited/approved. While an entry
- * sits in the queue the consumer keeps running the tool's last approved
- * (stable) pin — the new card is never executed until it is audited and
- * promoted. See FASE 1 of the roadmap: fail-to-last-known-good.
+ * A tool update that was detected but not yet audited/approved. While the server
+ * keeps serving the new card, call() refuses the tool: the update does not run
+ * until it is approved, or audited and promoted.
  */
 export interface PendingAuditEntry {
   toolName: string

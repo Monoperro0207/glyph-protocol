@@ -85,17 +85,28 @@ card's input schema. Response:
 ### `POST /glyphs/:name/call`
 
 Executes a glyph. Request body:
-`{ "input": <value>, "callId"?: string, "confirmationToken"?: string }`.
+`{ "input": <value>, "callId"?: string, "confirmationToken"?: string,
+"expectedGlyphId"?: string }`.
 
-The server, in order: resolves the glyph (`404`), validates `input` against the
-card's input schema (`400`), enforces the confirmation gate if required
-(`403`), runs the handler under a timeout, validates the handler's output
+`expectedGlyphId` is the `id` of the card the consumer approved. When it is
+present and differs from the `id` of the card the server has under that name,
+the server MUST answer `409 GLYPH_CHANGED` without running the handler, using
+up the confirmation token or replaying a recorded response. A value that is not
+a string is `400 VALIDATION_FAILED`. The error `details` carry `glyph`,
+`expected` and `current`; the current id is not a secret, `GET /lexicon` lists
+it for the same callers. The field is an additive part of `1.0`: a server that
+predates it ignores it and runs its current card, so a consumer MUST NOT rely on
+it alone and SHOULD still check the receipt's `glyphId`.
+
+The server, in order: resolves the glyph (`404`), compares `expectedGlyphId`
+(`409`), validates `input` against the card's input schema (`400`), enforces the
+confirmation gate if required (`403`), runs the handler under a timeout, validates the handler's output
 against the card's output schema, then sanitizes that output (§8). On success
 it returns a [`SealedEnvelope`](schemas/sealed-envelope.schema.json) carrying
 the sanitized result and a signed receipt.
 
-Errors: `404 NOT_FOUND`, `400 VALIDATION_FAILED`, `403 CONFIRMATION_REQUIRED`,
-`403 INVALID_CONFIRMATION`, `504 HANDLER_TIMEOUT`, `502 HANDLER_ERROR`,
+Errors: `404 NOT_FOUND`, `409 GLYPH_CHANGED`, `400 VALIDATION_FAILED`,
+`403 CONFIRMATION_REQUIRED`, `403 INVALID_CONFIRMATION`, `504 HANDLER_TIMEOUT`, `502 HANDLER_ERROR`,
 `502 OUTPUT_VALIDATION_FAILED`.
 
 ## 5. Card depth
@@ -138,13 +149,16 @@ is human-readable and MUST NOT be matched on.
 |---|---|---|
 | `PROTOCOL_VERSION_UNSUPPORTED` | 426 | Handshake protocol version mismatch |
 | `NOT_FOUND` | 404 | No glyph with that name |
+| `GLYPH_CHANGED` | 409 | The glyph is not the card named by `expectedGlyphId` |
 | `VALIDATION_FAILED` | 400 | Input failed the card's input schema |
 | `CONFIRMATION_REQUIRED` | 403 | Glyph requires a confirmation token |
 | `INVALID_CONFIRMATION` | 403 | Token expired, used, or mismatched |
+| `CONFIRMATION_BACKLOG_FULL` | 503 | Too many unexpired confirmation tickets; retry after `Retry-After` |
 | `HANDLER_TIMEOUT` | 504 | Handler exceeded the call timeout |
 | `HANDLER_ERROR` | 502 | Handler threw |
 | `OUTPUT_VALIDATION_FAILED` | 502 | Handler output failed the card's output schema |
 | `MALFORMED_JSON` | 400 | Request body was not valid JSON |
+| `PAYLOAD_TOO_LARGE` | 413 | Request body exceeds the server's size limit |
 | `INTERNAL_ERROR` | 500 | Unexpected server error (no other code applies) |
 | `KEY_REVOKED` | 401 | Card or receipt was signed by a revoked key (see §12) |
 | `UNAUTHORIZED` | 401 | Missing or invalid bearer token |

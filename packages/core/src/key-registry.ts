@@ -44,76 +44,125 @@ function registrySigningPayload(reg: Omit<KeyRegistry, 'signature'>): string {
   })
 }
 
+const HEX = /^(?:[0-9a-f]{2})+$/i
+
+// `Buffer.from(…, 'hex')` silently drops everything after the first non-hex
+// character, so the text is checked first.
+const verifyHex = (signature: string, payload: string, publicKey: string): boolean =>
+  HEX.test(signature) &&
+  HEX.test(publicKey) &&
+  ed.verify(fromHex(signature), new TextEncoder().encode(payload), fromHex(publicKey))
+
+export interface VerifyKeyRegistryOptions {
+  /** Expected fingerprint of the genesis key, obtained out of band. */
+  genesisFingerprint?: string
+}
+
 /**
  * Verifies the entire chain-of-trust of a `KeyRegistry`:
  *
+ *  - `fingerprint` matches `sha256(publicKey)` for every entry, and no two
+ *    entries share one.
+ *  - Exactly one entry, the genesis, has no `signedBy`. It matches
+ *    `options.genesisFingerprint` when given.
+ *  - Every other entry has a `signature` that verifies against its `signedBy`
+ *    entry's public key, and following `signedBy` from it reaches the genesis.
  *  - The outer signature was produced by the entry whose fingerprint is
- *    `active`.
- *  - Every non-genesis entry has a `signature` that verifies against the
- *    `signedBy` entry's public key.
- *  - `fingerprint` matches `sha256(publicKey)` for every entry.
+ *    `active`, and that entry is not revoked.
  *
- * Returns `true` only when every check passes.
+ * Returns `true` only when every check passes. Malformed input returns `false`.
  */
-export function verifyKeyRegistry(registry: KeyRegistry): boolean {
+export function verifyKeyRegistry(
+  registry: KeyRegistry,
+  options: VerifyKeyRegistryOptions = {},
+): boolean {
+  try {
+    return checkKeyRegistry(registry, options)
+  } catch {
+    // Untrusted JSON: a missing field or a wrong-sized key or signature throws.
+    return false
+  }
+}
+
+function checkKeyRegistry(registry: KeyRegistry, options: VerifyKeyRegistryOptions): boolean {
   if (registry.registryVersion !== KEY_REGISTRY_VERSION) return false
+  if (typeof registry.serverId !== 'string' || typeof registry.issuedAt !== 'string') return false
+  if (typeof registry.ttlSeconds !== 'number' || !Array.isArray(registry.keys)) return false
   const byFingerprint = new Map<string, KeyEntry>()
   for (const entry of registry.keys) {
+    if (typeof entry.validFrom !== 'string') return false
+    // One spelling per key: another case would be a second fingerprint for it.
+    if (entry.publicKey !== entry.publicKey.toLowerCase()) return false
     if (fingerprintKey(entry.publicKey) !== entry.fingerprint) return false
+    if (byFingerprint.has(entry.fingerprint)) return false
     byFingerprint.set(entry.fingerprint, entry)
   }
+
+  const [genesis, ...others] = registry.keys.filter((e) => e.signedBy == null)
+  if (!genesis || others.length > 0) return false
+  const { genesisFingerprint } = options
+  if (genesisFingerprint !== undefined && genesis.fingerprint !== genesisFingerprint) return false
+
   // Each non-genesis entry must verify against its signedBy.
   for (const entry of registry.keys) {
-    if (!entry.signedBy) continue
-    if (!entry.signature) return false
-    const parent = byFingerprint.get(entry.signedBy)
+    if (entry === genesis) continue
+    const parent = byFingerprint.get(entry.signedBy as string)
     if (!parent) return false
-    const ok = ed.verify(
-      fromHex(entry.signature),
-      new TextEncoder().encode(entrySigningPayload(entry)),
-      fromHex(parent.publicKey),
-    )
-    if (!ok) return false
+    const payload = entrySigningPayload(entry)
+    if (!verifyHex(entry.signature as string, payload, parent.publicKey)) return false
   }
+  // Walk the chain down from the genesis (a Set also visits members added
+  // while iterating). Self-signed entries and cycles are never reached.
+  const reached = new Set([genesis.fingerprint])
+  for (const parent of reached) {
+    for (const entry of registry.keys) {
+      if (entry.signedBy === parent) reached.add(entry.fingerprint)
+    }
+  }
+  if (reached.size !== registry.keys.length) return false
+
   // Outer signature must verify against the active key.
   const active = byFingerprint.get(registry.active)
-  if (!active) return false
-  if (active.revokedAt) return false
-  const outerOk = ed.verify(
-    fromHex(registry.signature),
-    new TextEncoder().encode(registrySigningPayload(registry)),
-    fromHex(active.publicKey),
-  )
-  return outerOk
+  if (!active || active.revokedAt != null) return false
+  return verifyHex(registry.signature, registrySigningPayload(registry), active.publicKey)
 }
 
 /**
  * Looks up the registry entry that vouches for a signing key. Returns the
  * entry plus a `reason` flag when the key is unusable.
+ *
+ * Fails closed: a `revokedAt` of any value means `revoked` whatever `at` is,
+ * and an unreadable timestamp or `at` never yields `active` or `retired`.
+ * Does not verify the registry; call {@link verifyKeyRegistry} first.
  */
 export type ResolveResult =
   | { status: 'active' | 'retired'; entry: KeyEntry }
   | { status: 'revoked' | 'expired' | 'not-yet-valid'; entry: KeyEntry; reason?: string }
   | { status: 'unknown' }
 
-const asTime = (value: string): number => Date.parse(value)
+// `Date.parse` alone also accepts free text such as "foo 2014".
+const RFC_3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/
+
+/** Epoch milliseconds, or `NaN` (which fails every comparison) if unreadable. */
+const asTime = (value: string): number => (RFC_3339.test(value) ? Date.parse(value) : Number.NaN)
 
 export function resolveKey(
   registry: KeyRegistry,
   publicKey: string,
   at: Date = new Date(),
 ): ResolveResult {
-  const target = fingerprintKey(publicKey)
+  const target = fingerprintKey(publicKey.toLowerCase())
   const now = at.getTime()
   for (const entry of registry.keys) {
     if (entry.fingerprint !== target) continue
-    if (entry.revokedAt && asTime(entry.revokedAt) <= now) {
+    if (entry.revokedAt != null) {
       return { status: 'revoked', entry, reason: entry.revocationReason }
     }
-    if (asTime(entry.validFrom) > now) return { status: 'not-yet-valid', entry }
-    if (entry.validUntil && asTime(entry.validUntil) <= now) return { status: 'expired', entry }
-    if (entry.validUntil) return { status: 'retired', entry }
-    return { status: 'active', entry }
+    // Negated comparisons, so that NaN is rejected.
+    if (!(asTime(entry.validFrom) <= now)) return { status: 'not-yet-valid', entry }
+    if (entry.validUntil == null) return { status: 'active', entry }
+    if (!(now < asTime(entry.validUntil))) return { status: 'expired', entry }
+    return { status: 'retired', entry }
   }
   return { status: 'unknown' }
 }
@@ -251,13 +300,17 @@ export class FileKeyRegistry implements KeyRegistrySource {
 /**
  * A registry fetched from a remote Glyph server's `GET /keys` endpoint.
  * Caches the response for at most `min(ttlSeconds, maxAge)` and refetches
- * after that. Verifies the chain-of-trust on every fresh fetch.
+ * after that. Verifies the chain-of-trust on every fresh fetch; set
+ * `genesisFingerprint` to also pin the key the chain must start from.
  */
 export class HttpKeyRegistry implements KeyRegistrySource {
   private cache?: { value: KeyRegistry; expiresAt: number }
   constructor(
     private baseUrl: string,
-    private options: { maxAgeSeconds?: number; fetchImpl?: typeof fetch } = {},
+    private options: VerifyKeyRegistryOptions & {
+      maxAgeSeconds?: number
+      fetchImpl?: typeof fetch
+    } = {},
   ) {}
 
   async registry(): Promise<KeyRegistry> {
@@ -269,7 +322,7 @@ export class HttpKeyRegistry implements KeyRegistrySource {
       throw new Error(`HttpKeyRegistry: GET /keys returned ${res.status} ${res.statusText}`)
     }
     const parsed = (await res.json()) as KeyRegistry
-    if (!verifyKeyRegistry(parsed)) {
+    if (!verifyKeyRegistry(parsed, this.options)) {
       throw new Error('HttpKeyRegistry: signature verification failed')
     }
     const ttl = Math.min(parsed.ttlSeconds, this.options.maxAgeSeconds ?? 3600)

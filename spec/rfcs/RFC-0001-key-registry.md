@@ -70,6 +70,11 @@ over the canonical hash of every other field. Each per-entry `signature` is
 produced by the key whose `fingerprint` equals `signedBy` (chain-of-trust).
 The genesis entry has no `signedBy`/`signature`.
 
+A registry has exactly one genesis entry, and no two entries may share a
+`fingerprint`. Every `publicKey` is lower-case hex, and a client compares keys
+in lower case. The order of `keys` carries no trust: the genesis is identified
+by the missing `signedBy`, not by its position.
+
 ## 3. Verification
 
 A client receiving a card or receipt signed with public key *K*:
@@ -79,15 +84,36 @@ A client receiving a card or receipt signed with public key *K*:
    unverified (legacy behaviour — `verifyGlyph` / `verifyReceipt` still works
    without a registry).
 3. If the entry has `revokedAt`, the signature is **rejected** with the new
-   error code `KEY_REVOKED` regardless of `validUntil`.
+   error code `KEY_REVOKED` regardless of `validUntil`. The value of
+   `revokedAt` is not compared with the evaluation time: a revoked key is
+   rejected for past timestamps too, and so is one whose `revokedAt` lies in
+   the future or cannot be parsed.
 4. If the entry has `validUntil` and the receipt/card timestamp is after
    `validUntil`, the signature is rejected as expired.
 5. Each non-genesis entry must verify against the `signedBy` entry's public
    key. A break in the chain rejects every successor.
 
+A `validFrom` or `validUntil` that is not an RFC 3339 timestamp never makes a
+key usable.
+
+A registry is rejected entirely when any of these holds:
+
+- it has no genesis entry or more than one;
+- two entries share a `fingerprint`, or a `fingerprint` does not match its
+  `publicKey`;
+- a non-genesis entry does not verify against its `signedBy` entry, or
+  following `signedBy` from it does not reach the genesis (self-signed entries
+  and cycles);
+- the active entry is missing or revoked;
+- its outer signature does not verify against its declared active key.
+
+Revoking a key does not invalidate the entries it signed before: after a
+rotation away from a compromised key, its successor keeps `signedBy` pointing
+at the revoked entry. A client that knows the genesis fingerprint out of band
+MAY additionally reject a registry whose genesis differs.
+
 A client SHOULD cache the registry for `min(ttlSeconds, 1 hour)` and refetch
-after that period. A registry whose outer signature does not verify against
-its declared active key is rejected entirely.
+after that period.
 
 ## 4. Rotation
 

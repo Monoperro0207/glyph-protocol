@@ -113,7 +113,7 @@ boundary it cannot cross — see §6 "Out of scope".
 | A hostile glyph output smuggles a prompt-injection prompt into the model | Server-side `sanitize()` strips every default-ignorable code point (Unicode tags, zero-width characters, variation selectors used to hide bytes after an emoji, Hangul fillers, bidi controls) and control characters; the inspection report is signed; the client-side `renderEnvelope()` + `dataPreamble()` wraps payloads as inert data with a trusted system preamble. |
 | A handler leaks data it should not return (incorrect implementation) | Output schema validation in the adapter or via `defineGlyph({ output })` rejects the response with `502 OUTPUT_VALIDATION_FAILED`. The protocol cannot stop a *valid* schema match from carrying sensitive content — that is a handler-design concern (see §6). |
 | Confirmation token discloses the input it was prepared for | The token is opaque to the wire; the input is canonical-hashed before binding, not stored on the ticket. |
-| A revoked key continues to authenticate cards | The key registry advertises `revokedAt`; consumers must reject cards or receipts whose signing key is revoked with `401 KEY_REVOKED`. |
+| A revoked key continues to authenticate cards | The key registry advertises `revokedAt`; consumers must reject cards or receipts whose signing key is revoked with `401 KEY_REVOKED`. `@glyphp/client` checks this before each call when `keyRegistry` is set (`GlyphClient.production()` reads the server's own `GET /keys`). A registry served by a server the attacker controls proves nothing against that attacker; use an independent source. |
 
 ### 4.5 Denial of service
 
@@ -132,6 +132,8 @@ boundary it cannot cross — see §6 "Out of scope".
 |---|---|
 | A caller without scopes invokes a privileged glyph | RFC-0002: `requiredScopes` on the card + `policy: PolicyResolver` + `403 INSUFFICIENT_SCOPE` when missing. Scope is canonical card content, so a policy change forces consumer re-approval. |
 | A confirmation token grants additional privileges beyond the bound call | The token is bound to `(glyphName, canonicalHash(input), expiresAt)`; using it for a different glyph or different input yields `403 INVALID_CONFIRMATION`. |
+| A tool updated since approval runs its new, unreviewed handler | `call()` refuses a changed card before sending the request, with or without `resilientUpdates`. For a server redeployed after the client last fetched the card, the request carries `expectedGlyphId` and the server answers `409 GLYPH_CHANGED` instead of running. A server that predates the field runs the handler once; in `secureMode` its output is rejected. |
+| A trusted provider ships a tool above the risk it was trusted for | With provider trust enabled, `policies` in its trust entry (`allowedRiskTiers`, `requireAttestation`, `requireReceiptVerification`) are enforced on every call and can only tighten the client's settings. |
 | A revoked tool keeps running on the consumer | `Pin.revokedAt` blocks execution even if the card still matches; clearing the revocation requires a deliberate re-approval. |
 | An attacker confuses the consumer into approving an unsafe card | `diffCards` classifies field changes as `breaking` (security-relevant) vs `review` (descriptive). Approving a breaking diff requires explicit re-approval. Review-only changes are also gated by default: `call()` re-pins them only with `autoApproveReviewChanges: true`, and autonomous promotion only with `AutoPromotionPolicy.allowReviewChanges`, judged on a diff recomputed against the current pin. |
 

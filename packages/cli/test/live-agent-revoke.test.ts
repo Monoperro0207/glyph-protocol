@@ -3,7 +3,12 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { FilePendingAuditQueue, FilePinStore, GlyphClient } from '@glyphp/client'
+import {
+  FilePendingAuditQueue,
+  FilePinStore,
+  GlyphClient,
+  GlyphUpdatePendingError,
+} from '@glyphp/client'
 import { computeGlyphId, generateKeyPair, signGlyph } from '@glyphp/core'
 import type { GlyphCard } from '@glyphp/types'
 import { runPinsRevoke } from '../src/commands/pins.js'
@@ -76,7 +81,7 @@ test('glyph revoke is seen by a running agent and survives its next audit pass',
     serving = v2
     // A fresh session (getCard results are cached per client) sees v2.
     const agent = agentClient()
-    await agent.call('t', {}) // parks v2, keeps running v1
+    await assert.rejects(agent.call('t', {}), GlyphUpdatePendingError) // parks v2
     assert.deepEqual(
       (await agent.pendingAudits()).map((e) => e.toolName),
       ['t'],

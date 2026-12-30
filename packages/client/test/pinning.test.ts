@@ -12,6 +12,7 @@ import {
   GlyphClient,
   GlyphNotApprovedError,
   GlyphRevokedError,
+  GlyphUpdatePendingError,
   GlyphVerificationError,
   MemoryPinStore,
 } from '../src/index.js'
@@ -470,8 +471,7 @@ test('pins without secureMode + resilientUpdates: a review-only change is parked
     pins,
     resilientUpdates: true,
   })
-  const result = await next.call(intentReworded.name, {})
-  assert.ok(result.payload !== undefined, 'the workflow keeps running on the stable pin')
+  await assert.rejects(() => next.call(intentReworded.name, {}), GlyphUpdatePendingError)
   const parked = await next.pendingAudits()
   assert.equal(parked.length, 1)
   assert.equal(parked[0].newCard.id, intentReworded.id)

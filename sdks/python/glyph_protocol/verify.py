@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import re
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from cryptography.exceptions import InvalidSignature
@@ -123,51 +125,136 @@ def _registry_payload(reg: dict) -> str:
     )
 
 
-def verify_key_registry(registry: dict) -> bool:
-    """Verifies a KeyRegistry's chain-of-trust and outer signature."""
+# `bytes.fromhex` alone also accepts whitespace, which the TypeScript SDK rejects.
+_HEX = re.compile(r"(?:[0-9a-fA-F]{2})+")
+
+
+def _verify_hex(public_key_hex: str, payload: str, signature_hex: str) -> bool:
+    return bool(
+        _HEX.fullmatch(public_key_hex) and _HEX.fullmatch(signature_hex)
+    ) and _verify_ed25519(public_key_hex, payload.encode("ascii"), signature_hex)
+
+
+def verify_key_registry(
+    registry: dict, *, genesis_fingerprint: Optional[str] = None
+) -> bool:
+    """Verifies a KeyRegistry's chain-of-trust and outer signature.
+
+    Fingerprints must be unique, exactly one entry (the genesis) has no
+    `signedBy`, and every other entry must be signed by its `signedBy` entry
+    and chain back to the genesis. The active key must not be revoked. Pass
+    `genesis_fingerprint` to also pin the key the chain must start from.
+    Malformed input returns False.
+    """
+    try:
+        return _check_key_registry(registry, genesis_fingerprint)
+    except Exception:  # untrusted JSON: fail closed on any missing or odd value
+        return False
+
+
+def _check_key_registry(registry: dict, genesis_fingerprint: Optional[str]) -> bool:
     if registry.get("registryVersion") != "1.0":
         return False
+    keys = registry["keys"]
+    if not isinstance(registry["serverId"], str) or not isinstance(registry["issuedAt"], str):
+        return False
+    if not isinstance(registry["ttlSeconds"], (int, float)) or not isinstance(keys, list):
+        return False
     by_fp: dict[str, dict] = {}
-    for entry in registry["keys"]:
-        if fingerprint_key(entry["publicKey"]) != entry["fingerprint"]:
+    for entry in keys:
+        if not isinstance(entry["validFrom"], str):
             return False
-        by_fp[entry["fingerprint"]] = entry
-    for entry in registry["keys"]:
-        if not entry.get("signedBy"):
+        # One spelling per key: another case would be a second fingerprint for it.
+        if entry["publicKey"] != entry["publicKey"].lower():
+            return False
+        fp = entry["fingerprint"]
+        if fingerprint_key(entry["publicKey"]) != fp or fp in by_fp:
+            return False
+        by_fp[fp] = entry
+
+    roots = [e for e in keys if e.get("signedBy") is None]
+    if len(roots) != 1:
+        return False
+    genesis = roots[0]
+    if genesis_fingerprint is not None and genesis["fingerprint"] != genesis_fingerprint:
+        return False
+
+    for entry in keys:
+        if entry is genesis:
             continue
-        sig = entry.get("signature")
-        if not sig:
-            return False
         parent = by_fp.get(entry["signedBy"])
-        if not parent:
-            return False
-        if not _verify_ed25519(
-            parent["publicKey"], _entry_payload(entry).encode("ascii"), sig
+        if not parent or not _verify_hex(
+            parent["publicKey"], _entry_payload(entry), entry["signature"]
         ):
             return False
-    active = by_fp.get(registry["active"])
-    if not active or active.get("revokedAt"):
+    # Walk the chain down from the genesis (a list also visits items appended
+    # while iterating). Self-signed entries and cycles are never reached.
+    reached = [genesis["fingerprint"]]
+    for parent_fp in reached:
+        reached.extend(e["fingerprint"] for e in keys if e.get("signedBy") == parent_fp)
+    if len(reached) != len(keys):
         return False
-    return _verify_ed25519(
-        active["publicKey"],
-        _registry_payload(registry).encode("ascii"),
-        registry["signature"],
+
+    active = by_fp.get(registry["active"])
+    if not active or active.get("revokedAt") is not None:
+        return False
+    return _verify_hex(
+        active["publicKey"], _registry_payload(registry), registry["signature"]
     )
 
 
-def resolve_key(registry: dict, public_key_hex: str) -> dict:
-    """Returns `{status: 'active'|'retired'|'revoked'|'unknown', entry?, reason?}`."""
-    target = fingerprint_key(public_key_hex)
+_RFC_3339 = re.compile(
+    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})", re.ASCII
+)
+
+
+def _parse_time(value: Any) -> Optional[datetime]:
+    """An RFC 3339 timestamp as an aware datetime, or None if unreadable."""
+    match = _RFC_3339.fullmatch(value) if isinstance(value, str) else None
+    if not match:
+        return None
+    base, fraction, zone = match.groups()
+    # Python 3.10 `fromisoformat` takes neither "Z" nor any number of decimals.
+    micros = (fraction or "")[:6].ljust(6, "0")
+    offset = "+00:00" if zone == "Z" else zone
+    try:
+        return datetime.fromisoformat(f"{base}.{micros}{offset}")
+    except ValueError:
+        return None
+
+
+def resolve_key(
+    registry: dict, public_key_hex: str, at: Optional[datetime] = None
+) -> dict:
+    """Looks up the status of a signing key at `at` (default: now).
+
+    Returns `{status, entry?, reason?}` where status is 'active', 'retired',
+    'revoked', 'expired', 'not-yet-valid' or 'unknown'. A naive `at` is read as
+    UTC. Fails closed: any `revokedAt` means 'revoked' whatever `at` is, and an
+    unreadable timestamp never yields 'active' or 'retired'. Does not verify
+    the registry; call `verify_key_registry` first.
+    """
+    if at is None:
+        at = datetime.now(timezone.utc)
+    elif at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    target = fingerprint_key(public_key_hex.lower())
     for entry in registry["keys"]:
         if entry["fingerprint"] != target:
             continue
-        if entry.get("revokedAt"):
+        if entry.get("revokedAt") is not None:
             return {
                 "status": "revoked",
                 "entry": entry,
                 "reason": entry.get("revocationReason"),
             }
-        if entry.get("validUntil"):
-            return {"status": "retired", "entry": entry}
-        return {"status": "active", "entry": entry}
+        valid_from = _parse_time(entry.get("validFrom"))
+        if valid_from is None or at < valid_from:
+            return {"status": "not-yet-valid", "entry": entry}
+        if entry.get("validUntil") is None:
+            return {"status": "active", "entry": entry}
+        valid_until = _parse_time(entry["validUntil"])
+        if valid_until is None or at >= valid_until:
+            return {"status": "expired", "entry": entry}
+        return {"status": "retired", "entry": entry}
     return {"status": "unknown"}
