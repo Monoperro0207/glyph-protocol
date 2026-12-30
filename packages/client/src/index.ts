@@ -27,11 +27,12 @@ import { PROTOCOL_VERSION } from '@glyphp/types'
 import { SigstoreVerifier, SlsaVerifier } from './attestation.js'
 import type { PendingAuditEntry, PendingAuditQueue } from './audit-queue.js'
 import { MemoryPendingAuditQueue } from './audit-queue.js'
+import type { KeyRegistryStore } from './key-registry-store.js'
 import { checkPendingDiff, diffExplainsContent } from './pending-diff.js'
 import type { PinStore } from './pins.js'
 import type { AuditDecision, AutoPromotionPolicy } from './promotion-policy.js'
 import { evaluatePromotion, riskTierRank } from './promotion-policy.js'
-import { ServerKeys } from './server-keys.js'
+import { RegistryHistoryError, ServerKeys } from './server-keys.js'
 import { ProviderTrustResolver } from './trust.js'
 import { receiptMatchesEnvelope, verifyEnvelope } from './verify-envelope.js'
 
@@ -41,6 +42,8 @@ export type { PendingAuditEntry, PendingAuditQueue } from './audit-queue.js'
 export { MemoryPendingAuditQueue } from './audit-queue.js'
 export { FilePendingAuditQueue } from './file-audit-queue.js'
 export { FilePinStore } from './file-pin-store.js'
+export type { KeyRegistryStore } from './key-registry-store.js'
+export { FileKeyRegistryStore } from './key-registry-store.js'
 export type { PendingDiffCheck } from './pending-diff.js'
 export { checkPendingDiff, diffExplainsContent } from './pending-diff.js'
 export type { PinStore } from './pins.js'
@@ -115,6 +118,35 @@ export class GlyphKeyRevokedError extends Error {
     this.toolName = toolName
     this.publicKey = publicKey
     this.reason = reason
+  }
+}
+
+/**
+ * Thrown by call() when `keyRegistry` cannot say whether the key that signed
+ * the tool's card was revoked. Nothing was sent. `reason` is:
+ * - `'rolled_back'`: with `keyRegistry: 'server'`, the server's registry does
+ *   not extend the one it published before. A known key or a revocation is
+ *   missing or was changed, as in an old registry or a fork.
+ * - `'disappeared'`: the server published a registry before and now has none.
+ * - `'lookup_failed'`: anything else, such as a network error, a registry that
+ *   does not verify or a store that cannot be read. See `cause`.
+ *
+ * The first two can mean that someone is hiding a revocation. If the provider
+ * confirms that it started over, restart the client and, with a
+ * {@link FileKeyRegistryStore}, delete the server's entry from its file.
+ */
+export class GlyphKeyRegistryError extends Error {
+  readonly toolName: string
+  readonly reason: 'rolled_back' | 'disappeared' | 'lookup_failed'
+  constructor(toolName: string, cause: unknown) {
+    const detail = cause instanceof Error ? cause.message : String(cause)
+    super(
+      `Cannot check whether the key that signed "${toolName}" was revoked, so the call was not sent: ${detail}`,
+      { cause },
+    )
+    this.name = 'GlyphKeyRegistryError'
+    this.toolName = toolName
+    this.reason = cause instanceof RegistryHistoryError ? cause.reason : 'lookup_failed'
   }
 }
 
@@ -268,7 +300,7 @@ export interface TrustConfig {
   enabled: boolean
   /**
    * The resolver used to look up provider trust entries. When omitted,
-   * a default resolver with HTTP + filesystem discovery is created.
+   * a default resolver with filesystem discovery only is created.
    */
   resolver?: ProviderTrustResolver
   /**
@@ -377,16 +409,27 @@ export class GlyphClient {
      * - `false` (default): revocations are not checked.
      * - `'server'` (default in {@link GlyphClient.production}): the registry
      *   the server publishes at `GET /keys`, cached for its TTL (one hour at
-     *   most). A server that publishes none (404) proceeds; once this client
-     *   has seen one, a 404 stops the call. This covers a provider that
-     *   revokes its own key. It does not protect against an attacker who
-     *   controls the server: they can publish no registry, or one of their own
-     *   that does not mention the key.
+     *   most). A server that publishes none (404) proceeds. Once this client
+     *   has accepted one, a 404 or a registry that does not extend it (an old
+     *   one, or a fork without a revocation) stops the call with
+     *   {@link GlyphKeyRegistryError}. That memory lasts as long as the client
+     *   unless `keyRegistryStore` is set. This covers a provider that revokes
+     *   its own key. It does not protect a client that has not seen the server
+     *   before from an attacker who controls it: they can publish no registry,
+     *   an old one, or one of their own that does not mention the key.
      * - a `KeyRegistrySource`: a registry from a place that attacker does not
      *   control, such as an `HttpKeyRegistry` on another host (ideally with
      *   its `genesisFingerprint` set) or a `FileKeyRegistry`.
      */
     keyRegistry?: KeyRegistrySource | 'server' | false
+    /**
+     * With `keyRegistry: 'server'`, where to remember the last registry
+     * accepted from each server, so that a restart does not forget the
+     * revocations already seen. Use a {@link FileKeyRegistryStore}. By default
+     * they are only remembered in memory. A store that cannot be read or
+     * written stops the call.
+     */
+    keyRegistryStore?: KeyRegistryStore
     /**
      * Attestation verification policy. Controls whether tools must carry a
      * valid external attestation (Sigstore, SLSA, etc.) before execution.
@@ -457,6 +500,9 @@ export class GlyphClient {
     if (options.tofu && !options.pins) {
       throw new Error('GlyphClient: tofu requires a PinStore')
     }
+    if (options.keyRegistryStore && options.keyRegistry !== 'server') {
+      throw new Error("GlyphClient: keyRegistryStore requires keyRegistry: 'server'")
+    }
     this.baseUrl = options.baseUrl.replace(/\/$/, '')
     this.consumerId = options.consumerId ?? randomUUID()
     this.contextBudget = options.contextBudget ?? 50000
@@ -472,8 +518,10 @@ export class GlyphClient {
     this.trustAllowUnknown = options.trust?.allowUnknownProviders ?? false
     this.keyRegistry =
       options.keyRegistry === 'server'
-        ? new ServerKeys(this.baseUrl, (url) =>
-            this.fetchImpl(new Request(url, { headers: this.buildHeaders(false) })),
+        ? new ServerKeys(
+            this.baseUrl,
+            (url) => this.fetchImpl(new Request(url, { headers: this.buildHeaders(false) })),
+            options.keyRegistryStore,
           )
         : options.keyRegistry || undefined
     this.tofu = options.tofu ?? false
@@ -546,13 +594,29 @@ export class GlyphClient {
     return this.get<LexiconEntry[]>('/lexicon')
   }
 
+  /**
+   * Fetches a tool's card. Throws GlyphVerificationError when the card is for
+   * another tool, when it has a `signature` that does not verify (an empty one
+   * included), or when a `rich` card (the default) does not hash to its `id`,
+   * signed or not. A rich card without a `signature` and with a correct `id` is
+   * returned: check `signature` before relying on who made it.
+   *
+   * At `minimal` and `standard` depth a server leaves out the signature and
+   * part of the content, so only the name can be checked. Nothing proves that
+   * such a card matches its `id`: use it for display, not for a decision.
+   */
   async getCard(name: string, depth?: 'minimal' | 'standard' | 'rich'): Promise<GlyphCard> {
     const query = depth ? `?depth=${depth}` : ''
-    const card = await this.get<GlyphCard>(`/glyphs/${encodeURIComponent(name)}${query}`)
+    const card = await this.get<GlyphCard>(`${glyphPath(name)}${query}`)
     // A card that carries a signature must verify — present-but-invalid means
-    // tampering. Depth-stripped cards carry none; they cannot be verified or
+    // tampering, and an empty one is present. Depth-stripped cards carry none; they cannot be verified or
     // pinned, and the pin gate rejects them downstream.
-    if (card.signature && !verifyGlyph(card)) {
+    const complete = depth === undefined || depth === 'rich'
+    if (
+      card?.name !== name ||
+      (complete && !contentMatchesId(card)) ||
+      (card.signature !== undefined && !verifyGlyph(card))
+    ) {
       throw new GlyphVerificationError(`Card "${name}"`)
     }
     if (card.signature && card.publicKey) this.cardCache.set(name, card)
@@ -562,7 +626,7 @@ export class GlyphClient {
   // Prepare a confirmation ticket — required before calling a glyph whose
   // card declares cost.requiresConfirmation.
   async prepare(name: string, input: unknown): Promise<ConfirmationTicket> {
-    return this.post<ConfirmationTicket>(`/glyphs/${encodeURIComponent(name)}/prepare`, { input })
+    return this.post<ConfirmationTicket>(`${glyphPath(name)}/prepare`, { input })
   }
 
   async call<T = unknown>(
@@ -601,7 +665,7 @@ export class GlyphClient {
     const required = policies?.requireReceiptVerification ?? false
     if (card && (required !== false || (this.secureMode && this.verifyReceipts))) {
       this.verifyReceipt(envelope, card, callId)
-    } else if (this.verifyReceipts && envelope.receipt) {
+    } else if (this.verifyReceipts && envelope.receipt !== undefined) {
       // Without a pin there is no approved key to hold the receipt to, so this
       // proves only that the receipt describes this payload and this call. It
       // catches a payload altered after signing; it does not authenticate the
@@ -743,7 +807,7 @@ export class GlyphClient {
    */
   async getManifest(name: string): Promise<UpdateManifest | undefined> {
     const res = await this.fetchImpl(
-      new Request(`${this.baseUrl}/glyphs/${encodeURIComponent(name)}/manifest`, {
+      new Request(`${this.baseUrl}${glyphPath(name)}/manifest`, {
         headers: this.buildHeaders(false),
       }),
     )
@@ -800,7 +864,7 @@ export class GlyphClient {
   /** Sends a call. On GLYPH_CHANGED, forgets the card so the next call judges the new one. */
   private async postCall(name: string, body: unknown): Promise<SealedEnvelope> {
     try {
-      return await this.post<SealedEnvelope>(`/glyphs/${encodeURIComponent(name)}/call`, body)
+      return await this.post<SealedEnvelope>(`${glyphPath(name)}/call`, body)
     } catch (err) {
       if (err instanceof GlyphRequestError && err.code === 'GLYPH_CHANGED') {
         this.cardCache.delete(name)
@@ -861,11 +925,7 @@ export class GlyphClient {
     try {
       result = await this.keyRegistry.resolve(card.publicKey)
     } catch (err) {
-      const cause = err instanceof Error ? err.message : String(err)
-      throw new Error(
-        `Cannot check whether the key that signed "${name}" was revoked, so the call was not sent: ${cause}`,
-        { cause: err },
-      )
+      throw new GlyphKeyRegistryError(name, err)
     }
     if (result.status === 'revoked') {
       throw new GlyphKeyRevokedError(name, card.publicKey, result.reason)
@@ -1312,6 +1372,18 @@ export class GlyphClient {
     }
     return res.json() as Promise<T>
   }
+}
+
+/**
+ * The path of a tool's endpoints. encodeURIComponent() leaves "", "." and ".."
+ * as they are, and the last two are then resolved by the URL parser
+ * (`/glyphs/../call` is `/call`), so those names are refused.
+ */
+function glyphPath(name: string): string {
+  if (name === '' || name === '.' || name === '..') {
+    throw new Error(`Invalid tool name "${name}": it cannot be used in a request path`)
+  }
+  return `/glyphs/${encodeURIComponent(name)}`
 }
 
 /** Reads the protocol error out of a response body, if it is one. */

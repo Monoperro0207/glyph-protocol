@@ -9,7 +9,11 @@ import type { Context } from 'hono'
  * See `spec/rfcs/RFC-0002-policy-layer.md`.
  */
 export interface CallerPrincipal {
-  /** Stable identifier for the caller — opaque to the server, logged. */
+  /**
+   * Stable identifier for the caller, unique within its tenant — opaque to the
+   * server. Together with `tenant` it separates one caller's recorded
+   * responses and confirmation tokens from another's.
+   */
   id?: string
   /** Scopes the caller has been granted by whatever issued the principal. */
   scopes: string[]

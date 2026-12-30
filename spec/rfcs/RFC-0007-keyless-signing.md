@@ -189,8 +189,10 @@ interface) MUST, in order, and fail closed on any miss:
    received card's content**. A verifier MUST NOT compare against
    `sha256(card.id)`: for an attested card the final id covers the
    attestation and never matches, and trusting the self-declared `id` field
-   would not bind content anyway. (Integrity of `card.id` itself is the §3.2
-   content-integrity check, which is independent of this one.)
+   would not bind content anyway. A verifier MUST also check that `card.id`
+   equals the canonical id of the received card, attestation included (§3.2).
+   The bundle does not cover the final id, and a keyless-only card has no
+   signature that would.
 2. **Bundle validity** — the `signingCertificate` chains to a trusted root and
    the `logEntry` inclusion proof verifies against a trusted log. (Delegated to
    the upstream Sigstore-style verifier; Glyph does not reimplement it.)

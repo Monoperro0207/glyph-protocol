@@ -73,8 +73,9 @@ go get github.com/Monoperro0207/glyph-protocol/sdks/go/glyphprotocol@v<version>
 Once a reference server is deployed, generate a public badge:
 
 ```bash
-pnpm exec glyph-conformance https://reference.glyphprotocol.dev \
-  --level all \
+pnpm exec tsx packages/conformance/src/cli.ts https://reference.glyphprotocol.dev \
+  --level production \
+  --auth-token "$GLYPH_AUTH_TOKEN" \
   --fixture-echo conformance-echo \
   --fixture-requires-confirmation conformance-requires-confirmation \
   --fixture-slow conformance-slow \
@@ -102,7 +103,7 @@ published packages:
 ```bash
 mkdir -p /tmp/glyph-postrelease && cd /tmp/glyph-postrelease
 npm init -y && npm pkg set type=module
-npm i @glyphp/server@1 @glyphp/client@2 zod
+npm i @glyphp/server@latest @glyphp/client@latest zod
 node --input-type=module -e "
   import { GlyphServer, defineGlyph } from '@glyphp/server'
   import { GlyphClient } from '@glyphp/client'

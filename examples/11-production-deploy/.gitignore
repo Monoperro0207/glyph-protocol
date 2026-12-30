@@ -1,0 +1,6 @@
+# Secrets: the environment file and private keys. keys.json holds no secrets.
+.env
+.env.*
+!.env.example
+*.key
+audit/

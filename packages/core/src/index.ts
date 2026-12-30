@@ -148,7 +148,15 @@ export function generateKeyPair(): GlyphKeyPair {
   return { publicKey: toHex(publicKey), privateKey: toHex(privateKey) }
 }
 
+/**
+ * Signs a card's id. Throws when the id is not the hash of the card's content:
+ * a receipt or manifest is also signed as a bare hash, so signing whatever `id`
+ * holds would sign any document whose hash an untrusted card claims as its id.
+ */
 export function signGlyph(card: GlyphCard, privateKey: string): string {
+  if (computeGlyphId(card) !== card.id) {
+    throw new Error(`Cannot sign "${card.name}": the card id does not match its content`)
+  }
   const message = new TextEncoder().encode(card.id)
   return toHex(ed.sign(message, fromHex(privateKey)))
 }
@@ -625,6 +633,7 @@ export {
   resolveKey,
   StaticKeyRegistry,
   verifyKeyRegistry,
+  verifyKeyRegistryUpdate,
 } from './key-registry.js'
 export type { KeylessBackend, KeylessBundle, KeylessIdentityPolicy } from './keyless.js'
 export { KeylessVerifier, keylessSubjectDigest } from './keyless.js'

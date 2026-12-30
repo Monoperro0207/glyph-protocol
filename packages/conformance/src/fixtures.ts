@@ -7,7 +7,8 @@ import type { FixtureGlyphs } from './types.js'
  * The names a server is expected to use when exposing the conformance fixture
  * glyphs. Reserved under the `conformance-` prefix so they cannot collide
  * with a real tool. Servers may publish a subset; missing fixtures cause the
- * corresponding checks to be skipped, not failed.
+ * corresponding checks to be skipped, which fails their level in the `secure`
+ * and `production` profiles.
  */
 export const FIXTURE_NAMES: Required<FixtureGlyphs> = {
   echo: 'conformance-echo',

@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "tsx server.ts"
+    "start": "tsx server.ts",
+    "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
     "@glyphp/conformance": "workspace:*",

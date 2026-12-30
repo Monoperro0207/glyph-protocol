@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { getConnInfo } from '@hono/node-server/conninfo'
 import type { Context, MiddlewareHandler } from 'hono'
 import { errorResponse } from './errors.js'
+import type { CallerPrincipal } from './policy.js'
 import type { RateLimitStore } from './stores.js'
 import { MemoryRateLimitStore } from './stores.js'
 
@@ -23,6 +24,23 @@ function bearerToken(c: Context): string {
 /** SHA-256 hash of a string — produces fixed-length 32-byte output. */
 function sha256(input: string): Buffer {
   return createHash('sha256').update(input).digest()
+}
+
+/**
+ * What tells one caller from another, for binding server-side state to it: the
+ * principal's tenant and id or, without an id, its tenant and a hash of the
+ * bearer token. The id wins because it survives a token refresh. Empty for an
+ * anonymous caller.
+ */
+export function callerIdentity(
+  c: Context,
+  caller: CallerPrincipal | undefined,
+): Record<string, string> {
+  const token = bearerToken(c)
+  return {
+    ...(caller?.tenant ? { tenant: caller.tenant } : {}),
+    ...(caller?.id ? { id: caller.id } : token ? { tokenHash: sha256(token).toString('hex') } : {}),
+  }
 }
 
 /** Resolves an AuthConfig to a single token-verification predicate. */
@@ -94,7 +112,8 @@ function clientKey(c: Context, verifyToken?: (token: string) => boolean): string
   // Only a verified token earns its own bucket. An unverified or absent token
   // falls back to the remote IP — otherwise rotating fake tokens defeats the
   // limiter completely.
-  if (token && verifyToken?.(token)) return `token:${token}`
+  // Hashed, because the store may be a shared database.
+  if (token && verifyToken?.(token)) return `token:${sha256(token).toString('hex')}`
   try {
     return `ip:${getConnInfo(c).remote.address ?? 'unknown'}`
   } catch {

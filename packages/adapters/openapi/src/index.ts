@@ -93,6 +93,16 @@ export interface OpenApiAdapterOptions {
    * - `'none'`: passthrough; the card still publishes the schema.
    */
   outputValidation?: 'schema' | 'none'
+  /**
+   * Controls validation of tool input against the schema the card publishes.
+   * - `'schema'` (default): the input must also satisfy `card.input`. A tool
+   *   whose schema cannot be compiled rejects every call.
+   * - `'basic'`: only the type conversion (types, enums, required members, a few
+   *   string formats), which ignores `pattern`, bounds, `additionalProperties`
+   *   and more. It is weaker: use it only for a trusted upstream. The card still
+   *   publishes the schema. Applies to every imported tool.
+   */
+  inputValidation?: 'schema' | 'basic'
   /** Credentials for the OpenAPI security schemes the operation declares. */
   security?: OpenApiSecurityConfig
   /**
@@ -150,6 +160,7 @@ export function glyphsFromOpenApi(
     )
   }
   const outputValidation = options.outputValidation ?? 'schema'
+  const inputValidation = options.inputValidation ?? 'schema'
   const securitySchemes = doc.components?.securitySchemes ?? {}
   const documentSecurity = doc.security ?? []
   const glyphs: GlyphDefinition<any, any>[] = []
@@ -192,7 +203,14 @@ export function glyphsFromOpenApi(
       }
       glyphs.push({
         card,
-        inputSchema: buildZodInput(op, doc),
+        inputSchema:
+          inputValidation === 'basic'
+            ? buildZodInput(op, doc)
+            : signedInputValidator(
+                card.name,
+                buildInputSchema(op, doc, requestBodySchema(op, doc)),
+                buildZodInput(op, doc),
+              ),
         outputSchema:
           outputValidation === 'schema' &&
           outputSchemaJson &&
@@ -262,7 +280,8 @@ function operationName(method: HttpMethod, path: string, op: Operation): string 
   return toKebab(`${method}-${path.replace(/[{}]/g, '')}`)
 }
 
-function buildInputSchema(op: Operation, doc: OpenApiDoc): JsonSchema {
+/** `body` replaces the document's body schema, for checking a request. */
+function buildInputSchema(op: Operation, doc: OpenApiDoc, body?: JsonSchema): JsonSchema {
   const properties: Record<string, unknown> = {}
   const required: string[] = []
   for (const param of op.parameters ?? []) {
@@ -271,10 +290,56 @@ function buildInputSchema(op: Operation, doc: OpenApiDoc): JsonSchema {
   }
   const bodySchema = op.requestBody?.content?.['application/json']?.schema
   if (bodySchema) {
-    properties.body = resolveRefs(bodySchema, doc)
+    properties.body = body ?? resolveRefs(bodySchema, doc)
     if (op.requestBody?.required) required.push('body')
   }
   return { type: 'object', properties, required }
+}
+
+/** Keywords whose value maps names to schemas. */
+const SCHEMA_MAPS = new Set(['properties', 'patternProperties', 'dependentSchemas'])
+/** Keywords whose schemas apply to the same object as the schema that holds them. */
+const SAME_OBJECT = new Set(['allOf', 'anyOf', 'oneOf', 'then', 'else'])
+/** Keywords whose value is data, or a condition whose meaning must not change. */
+const UNTOUCHED = new Set(['const', 'enum', 'default', 'example', 'examples', 'not', 'if'])
+
+/** The `readOnly` members a schema declares, itself or through `allOf`. */
+function readOnlyMembers(schema: unknown): string[] {
+  if (schema === null || typeof schema !== 'object') return []
+  const { properties, allOf } = schema as JsonSchema
+  const own = Object.entries(properties ?? {})
+    .filter(([, member]) => (member as JsonSchema | null)?.readOnly === true)
+    .map(([name]) => name)
+  return Array.isArray(allOf) ? [...own, ...allOf.flatMap(readOnlyMembers)] : own
+}
+
+/**
+ * A copy of a request body schema without its `readOnly` members in `required`:
+ * in OpenAPI they are required in responses only, so a request may leave them out.
+ */
+function optionalReadOnly(schema: unknown, outer: string[] = []): unknown {
+  if (Array.isArray(schema)) return schema.map((member) => optionalReadOnly(member, outer))
+  if (schema === null || typeof schema !== 'object') return schema
+  const readOnly = [...outer, ...readOnlyMembers(schema)]
+  return Object.fromEntries(
+    Object.entries(schema).map(([key, value]) => {
+      if (UNTOUCHED.has(key)) return [key, value]
+      if (key === 'required' && Array.isArray(value)) {
+        return [key, value.filter((name) => !readOnly.includes(name))]
+      }
+      if (SCHEMA_MAPS.has(key) && value !== null && typeof value === 'object') {
+        const members = Object.entries(value)
+        return [key, Object.fromEntries(members.map(([n, m]) => [n, optionalReadOnly(m)]))]
+      }
+      return [key, optionalReadOnly(value, SAME_OBJECT.has(key) ? readOnly : [])]
+    }),
+  )
+}
+
+/** The resolved schema of the JSON body, as a request has to satisfy it. */
+function requestBodySchema(op: Operation, doc: OpenApiDoc): JsonSchema | undefined {
+  const schema = op.requestBody?.content?.['application/json']?.schema
+  return schema && (optionalReadOnly(resolveRefs(schema, doc)) as JsonSchema)
 }
 
 function buildOutputSchema(op: Operation, doc: OpenApiDoc): JsonSchema {
@@ -290,11 +355,8 @@ function buildZodInput(op: Operation, doc: OpenApiDoc): z.ZodTypeAny {
     const resolved = param.schema ? (resolveRefs(param.schema, doc) as JsonSchema) : undefined
     fields.push([param.name, jsonTypeToZod(resolved), param.required === true])
   }
-  const bodySchema = op.requestBody?.content?.['application/json']?.schema
   if (op.requestBody) {
-    const body = bodySchema
-      ? jsonTypeToZod(resolveRefs(bodySchema, doc) as JsonSchema)
-      : z.unknown()
+    const body = jsonTypeToZod(requestBodySchema(op, doc))
     fields.push(['body', body, op.requestBody.required === true])
   }
   return objectValidator(fields)
@@ -427,6 +489,45 @@ function jsonTypeToZod(schema: JsonSchema | undefined): z.ZodTypeAny {
     default:
       return z.unknown()
   }
+}
+
+/**
+ * Validates an input against the schema the card signs, on top of the Zod
+ * conversion, which covers only part of JSON Schema (no `pattern`, `maximum`,
+ * `additionalProperties`, ...). The input must pass both, and the handler gets
+ * what the conversion parsed. A schema that cannot be compiled rejects every
+ * input: the tool must not run unvalidated.
+ */
+function signedInputValidator(
+  tool: string,
+  schema: unknown,
+  converted: z.ZodTypeAny,
+): z.ZodTypeAny {
+  const compile = (): z.ZodTypeAny => {
+    try {
+      return compileJsonSchema(schema)
+    } catch (err) {
+      const message = `the input schema cannot be compiled, so no input can be checked against it (for a trusted upstream, inputValidation: 'basic' checks types only): ${(err as Error).message}`
+      console.warn(
+        `[@glyphp/adapter-openapi] tool ${JSON.stringify(tool)}: every call will be rejected, ${message}`,
+      )
+      return z.unknown().refine(() => false, { message })
+    }
+  }
+  // Compiled on the first input: AJV takes tens of milliseconds per schema,
+  // which would add up to seconds when importing a large catalog.
+  let signed: z.ZodTypeAny | undefined
+  return z.unknown().transform((value, ctx) => {
+    const parsed = converted.safeParse(value)
+    signed ??= compile()
+    const checked = parsed.success ? signed.safeParse(value) : parsed
+    if (parsed.success && checked.success) return parsed.data
+    // Zod lists every problem, and a long list of wrong items has thousands.
+    for (const issue of checked.error?.issues.slice(0, 50) ?? []) {
+      ctx.issues.push({ ...issue, input: value } as z.core.$ZodRawIssue)
+    }
+    return z.NEVER
+  })
 }
 
 interface SecurityContext {

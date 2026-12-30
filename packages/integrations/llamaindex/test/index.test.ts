@@ -48,6 +48,7 @@ function makeRichClient(opts: { requireConfirmation?: boolean } = {}) {
     async getCard() {
       return {
         id: 'a',
+        signature: 'verified by the real client',
         name: 'search',
         intent: 'Search',
         input: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] },

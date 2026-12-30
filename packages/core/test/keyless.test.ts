@@ -236,13 +236,24 @@ test('keyless: a key-signed + keyless-attested card passes verifyGlyph AND subje
   assert.equal(result.valid, true)
 })
 
-test('keyless: binding is recomputed from content, not read from card.id', async () => {
-  // A tampered id does not fool the binding (it commits to content); the
-  // id's own integrity is verifyGlyph's check, not the keyless verifier's.
-  const card = { ...cardWithBundle({}), id: 'tampered' } as GlyphCard
-  const result = await new KeylessVerifier().verify(card)
-  assert.equal(result.valid, true)
-  assert.equal(verifyGlyph({ ...card, publicKey: 'aa', signature: 'bb' } as GlyphCard), false)
+test('keyless: a card whose id is not the hash of its content is invalid', async () => {
+  // The bundle commits to the content, not to the final id, so a forged id
+  // passes the subject binding and has to be caught on its own.
+  let asked = false
+  const backend: KeylessBackend = {
+    async verifyBundle() {
+      asked = true
+      return { trusted: true }
+    },
+  }
+  for (const id of ['tampered', computeGlyphId(baseCard), undefined]) {
+    const card = { ...cardWithBundle({}), id } as GlyphCard
+    const result = await new KeylessVerifier({ backend }).verify(card)
+    assert.equal(result.valid, false)
+    assert.notEqual(result.trusted, true)
+    assert.match(result.error ?? '', /card id/i)
+  }
+  assert.equal(asked, false)
 })
 
 test('keyless: a bundle bound to different content fails on this card', async () => {

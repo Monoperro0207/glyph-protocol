@@ -11,6 +11,12 @@ import type { z } from 'zod'
  */
 export interface GlyphHandlerContext {
   signal: AbortSignal
+  /**
+   * The caller's tenant, as resolved by the server's `policy`. Undefined when
+   * no policy is configured, or when it resolves no principal or no tenant: a
+   * handler that partitions data must refuse that case, not serve everything.
+   */
+  tenant?: string
 }
 
 export interface GlyphDefinition<TInput, TOutput> {

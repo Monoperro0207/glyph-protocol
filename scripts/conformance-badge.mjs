@@ -7,6 +7,7 @@
  * `docs/conformance-badge.json`. Designed to be re-run on every push to
  * `main` from CI so the README badge reflects the latest state.
  */
+import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -28,16 +29,22 @@ const registry = buildKeyRegistry({
   entries: [genesis],
   activePrivateKey: keyPair.privateKey,
 })
+// The `production` profile requires auth and a rate limit. The limit has to be
+// under the suite's burst of 200 calls and above its other requests.
+const authToken = randomUUID()
 const server = new GlyphServer({
   callTimeoutMs: 200,
   keyPair,
   keyRegistry: new StaticKeyRegistry(registry),
+  auth: { tokens: [authToken] },
+  rateLimit: { windowMs: 60_000, max: 100 },
 })
 registerFixtures(server)
 
 const report = await runConformance('http://glyph-badge', {
   fetch: server.fetch,
   fixtures: FIXTURE_NAMES,
+  authToken,
   profile: 'production', // run all four levels including governance
 })
 

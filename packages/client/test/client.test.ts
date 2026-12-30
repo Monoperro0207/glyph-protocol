@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { computeGlyphId } from '@glyphp/core'
+import type { GlyphCard } from '@glyphp/types'
 import { GlyphClient } from '../src/index.js'
 
 function jsonResponse(data: unknown): Response {
@@ -57,9 +59,10 @@ test('GlyphClient merges custom headers into requests', async () => {
 })
 
 test('GlyphClient percent-encodes the glyph name in the path', async () => {
-  const rec = recorder({})
+  const name = 'weird/name with spaces'
+  const rec = recorder({ name, id: computeGlyphId({ name } as GlyphCard) })
   const client = new GlyphClient({ baseUrl: 'http://glyph', fetch: rec.fetch })
-  await client.getCard('weird/name with spaces')
+  await client.getCard(name)
   assert.ok(
     rec.last().url.endsWith('/glyphs/weird%2Fname%20with%20spaces'),
     `unexpected url: ${rec.last().url}`,
@@ -77,4 +80,44 @@ test('GlyphClient sends the auth token on a glyph call too', async () => {
   const req = rec.last()
   assert.equal(req.headers.get('Authorization'), 'Bearer tok')
   assert.equal(req.headers.get('Content-Type'), 'application/json')
+})
+
+test('GlyphClient refuses a name that would change the request path, and sends nothing', async () => {
+  const sent: string[] = []
+  const client = new GlyphClient({
+    baseUrl: 'http://glyph',
+    fetch: async (input) => {
+      sent.push((input as Request).url)
+      return jsonResponse({})
+    },
+  })
+  for (const name of ['', '.', '..']) {
+    for (const request of [
+      () => client.getCard(name),
+      () => client.getCard(name, 'minimal'),
+      () => client.getManifest(name),
+      () => client.prepare(name, {}),
+      () => client.call(name, {}),
+      () => client.invoke(name, {}),
+    ]) {
+      await assert.rejects(request, /Invalid tool name/, `${JSON.stringify(name)} ${request}`)
+    }
+  }
+  assert.deepEqual(sent, [])
+})
+
+test('GlyphClient keeps an already escaped or dotted name inside its path segment', async () => {
+  const rec = recorder({ type: 'data', payload: {} })
+  const client = new GlyphClient({ baseUrl: 'http://glyph', fetch: rec.fetch })
+  for (const [name, segment] of [
+    ['%2e%2e', '%252e%252e'],
+    ['.%2E', '.%252E'],
+    ['../keys', '..%2Fkeys'],
+    ['..\\keys', '..%5Ckeys'],
+    ['...', '...'],
+    ['a.b', 'a.b'],
+  ]) {
+    await client.call(name, {})
+    assert.equal(rec.last().url, `http://glyph/glyphs/${segment}/call`)
+  }
 })

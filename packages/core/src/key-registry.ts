@@ -128,6 +128,48 @@ function checkKeyRegistry(registry: KeyRegistry, options: VerifyKeyRegistryOptio
 }
 
 /**
+ * Whether `next` is a legitimate successor of `previous`, a registry accepted
+ * earlier from the same server. {@link verifyKeyRegistry} judges one registry
+ * on its own, so it also accepts an old one, or a fork signed by a key that has
+ * been revoked since. This returns `true` only when:
+ *
+ *  - both registries verify and have the same genesis,
+ *  - every entry of `previous` is still in `next`, matched by `publicKey` in
+ *    lower case, with the same `fingerprint`, `validFrom` and `signedBy`. The
+ *    genesis may change its `validFrom`: no key signs it, and servers that
+ *    build their registry at startup date it anew each time,
+ *  - every entry with a `revokedAt` in `previous`, whatever its value, has one
+ *    in `next`,
+ *  - no new entry is signed by a key that `previous` already lists as revoked:
+ *    only whoever took that key would still sign with it.
+ *
+ * New entries and new revocations are allowed. It cannot tell that the first
+ * registry a consumer ever sees is already out of date.
+ */
+export function verifyKeyRegistryUpdate(previous: KeyRegistry, next: KeyRegistry): boolean {
+  if (!verifyKeyRegistry(previous)) return false
+  const genesisFingerprint = previous.keys.find((e) => e.signedBy == null)?.fingerprint
+  if (!verifyKeyRegistry(next, { genesisFingerprint })) return false
+  const known = new Set(previous.keys.map((e) => e.fingerprint))
+  const revoked = new Set(
+    previous.keys.filter((e) => e.revokedAt != null).map((e) => e.fingerprint),
+  )
+  const signedByRevoked = next.keys.some(
+    (e) => !known.has(e.fingerprint) && revoked.has(e.signedBy as string),
+  )
+  if (signedByRevoked) return false
+  const byPublicKey = new Map(next.keys.map((e) => [e.publicKey.toLowerCase(), e]))
+  return previous.keys.every((before) => {
+    const after = byPublicKey.get(before.publicKey.toLowerCase())
+    if (!after) return false
+    // The genesis was already matched by its fingerprint above.
+    const isGenesis = before.signedBy == null
+    if (!isGenesis && entrySigningPayload(after) !== entrySigningPayload(before)) return false
+    return before.revokedAt == null || after.revokedAt != null
+  })
+}
+
+/**
  * Looks up the registry entry that vouches for a signing key. Returns the
  * entry plus a `reason` flag when the key is unusable.
  *

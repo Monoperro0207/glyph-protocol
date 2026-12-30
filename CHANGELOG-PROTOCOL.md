@@ -5,6 +5,22 @@ CHANGELOGs in each `packages/*/CHANGELOG.md`. The wire version is the
 `PROTOCOL_VERSION` constant in `@glyphp/types` — clients and servers must
 agree on it at the handshake.
 
+## 1.0 — 2026-12-30 update: confirmations belong to one caller; clients remember key registries
+
+Wire protocol stays `1.0`. Card ids, hashes and signatures are unchanged.
+
+- **Confirmation tokens are bound to the caller and to the input as sent** ([`spec/protocol.md` §6](spec/protocol.md#6-the-confirmation-flow)). A token gets `403 INVALID_CONFIRMATION` from another caller, or with an input that is not the same JSON value as the one prepared. Key order does not matter; writing out a default that `prepare` omitted does.
+- **Recorded responses are bound the same way.** A server that deduplicates on `callId` must not replay a response to another caller or for a different input as sent.
+- **Request bodies must be JSON objects.** Anything else is `400 VALIDATION_FAILED`, as is a `confirmationToken` that is not a string, or a `callId` that is not a string or holds control or invisible characters. The reference server limits `callId` to 256 characters and the body to 512 levels of nesting.
+- **Signers and keyless verifiers check the card id** ([§8.2](spec/protocol.md#82-signatures-and-receipts), [RFC-0007 §4.2](spec/rfcs/RFC-0007-keyless-signing.md)). A card whose `id` is not the hash of its content is neither signed nor accepted as attested.
+- **Consumers remember key registries** ([RFC-0001 §3.1](spec/rfcs/RFC-0001-key-registry.md#31-successive-registries)). A registry that does not extend the last one accepted from the same server, or a 404 where there was one, is refused. So is one that adds a key signed by a key already revoked. A new `validFrom` on the genesis alone is tolerated. `verifyKeyRegistryUpdate()` (Python `verify_key_registry_update()`, Go `VerifyKeyRegistryUpdate()`) makes the check. It cannot tell that the first registry a client sees is out of date.
+- **Adapted tools enforce the signed input schema** (`inputValidation: 'basic'` opts out). Schema validation is time-limited and cannot be disabled by `$async`. The framework integrations no longer expose a tool whose card is unsigned or cannot be verified.
+- **Python client.** `get_card()` checks the name, id and signature. `call()` checks the receipt when there is one. `get_key_registry()` verifies the registry and refuses one that goes back on the last it accepted. `Client.production()` also requires an approved pin and a receipt signed by the pinned key, and refuses tools signed by a revoked key. A response that is not JSON raises `GlyphVerificationError`, and `FilePinStore` no longer loses pins or revocations written by two processes at once, also while `approve_card()` runs.
+- **Glyph names in paths.** The TypeScript, Python and Go clients encode a name as one path segment and reject an empty name, `.` and `..`, which servers resolve to another endpoint.
+- **Conformance suite.** The `secure` and `production` profiles fail on skipped checks, and the receipt, sanitization, auth, manifest and key registry checks are stricter. No wire change.
+- **`ttlSeconds` must be a number.** Python accepted `true`; TypeScript and Go already rejected it.
+- **SDK releases.** Python `1.5.0` and Go `v1.3.0` are the first releases with these changes.
+
 ## 1.0 — 2026-12-29 update: a call can name the card it expects; one genesis per key registry
 
 Wire protocol stays `1.0`. Card ids, hashes and signatures are unchanged.

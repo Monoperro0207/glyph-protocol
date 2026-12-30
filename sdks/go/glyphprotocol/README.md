@@ -56,6 +56,20 @@ configuration or a channel the server does not control. A registry served by
 the same server does not protect you against someone who controls that server.
 `VerifyKeyRegistry` checks the chain without a pin.
 
+The client does not remember registries. Keep the last one you accepted and
+refuse one that does not extend it, which could hide a revocation:
+
+```go
+if ok, _ := glyphprotocol.VerifyKeyRegistryUpdate(savedRegistry, registry); !ok {
+    panic("key registry was rolled back or replaced")
+}
+```
+
+A registry extends another when it has the same genesis key and keeps every
+earlier entry and revocation, and no new entry is signed by a key already
+revoked. Only the genesis entry may change its
+`validFrom`, which some servers set again on every start.
+
 `ResolveKey` evaluates the current time and does not verify the registry. Use
 `ResolveKeyAt` to evaluate another moment, such as a receipt timestamp, where
 `retired` means the key was still within its validity window.

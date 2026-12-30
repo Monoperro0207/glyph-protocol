@@ -115,6 +115,30 @@ MAY additionally reject a registry whose genesis differs.
 A client SHOULD cache the registry for `min(ttlSeconds, 1 hour)` and refetch
 after that period.
 
+### 3.1 Successive registries
+
+A client that accepted a registry from a server SHOULD remember it, and MUST
+then refuse a later one unless all of these hold:
+
+- both registries verify and have the same genesis key;
+- every earlier entry is present, matched by lower-case `publicKey`;
+- every earlier entry other than the genesis has the same `fingerprint`,
+  `publicKey`, `validFrom` and `signedBy`;
+- every entry that had a `revokedAt`, whatever its value, still has one;
+- no new entry is signed by a key that the earlier registry lists as revoked.
+
+New entries and new revocations are allowed. The genesis MAY change its
+`validFrom`: no key signs it, and the change cannot hide a key or a revocation.
+
+If the server stops publishing a registry, the client MUST treat the lookup as
+failed. A client SHOULD keep this memory across restarts. A client with no
+memory of a server cannot detect an old registry or a fork; it needs a
+`genesisFingerprint` and an independent source.
+
+A server SHOULD persist its entries. One that replaces its key without an entry
+signed by the old key has a new genesis, and clients that remember it will
+refuse it until their operator clears that memory.
+
 ## 4. Rotation
 
 To rotate from key *A* to key *B*:
@@ -147,10 +171,14 @@ trust the server must generate a new key.
 The endpoint is optional. A server that does not implement `GET /keys`
 responds with `404 NOT_FOUND` and continues to operate exactly as in 0.2 —
 verification falls back to per-card `publicKey`. The conformance suite's
-`governance.keyRegistry` check is `skipped` for those servers.
+`governance.keyRegistry` check is `skipped` for those servers, so they do not
+pass the `production` profile.
 
 A client that does not consult a registry continues to verify cards and
 receipts as in 0.2; it simply cannot detect revocation.
+
+A `404` from a server whose registry the client already accepted is not this
+case: see §3.1.
 
 ## 7. Future work
 

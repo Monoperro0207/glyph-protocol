@@ -56,6 +56,21 @@ the tool **name**: if it contains a dangerous word (`delete`, `write`,
 An ambiguous word (`run`, `create`, `set`, …) keeps `readOnlyHint` from making it
 `safe`. This is a word list, not an analysis: review the result.
 
+## Input validation
+
+Every input is validated against the card's `input` schema, the one consumers
+approve. A tool whose schema cannot be compiled, or is above the complexity limit
+of `@glyphp/core`, rejects every call and logs a warning.
+
+`inputValidation: 'basic'` turns that check off and keeps only the type
+conversion (types, enums, required members, a few string formats). It ignores
+`pattern`, bounds, `additionalProperties` and more, so use it only for a trusted
+upstream. It applies to every imported tool.
+
+`pattern` comes from the MCP server. A validation that runs longer than 500 ms is
+stopped and the input is rejected, which bounds a backtracking expression but
+does not make it free.
+
 ## Blocking tools that change after approval
 
 Signing whatever the MCP server returns would give a poisoned description a valid

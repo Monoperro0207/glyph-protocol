@@ -10,6 +10,7 @@ import { runInspect } from './commands/inspect.js'
 import { runKeysInit, runKeysList, runKeysRevoke, runKeysRotate } from './commands/keys.js'
 import { runManifestVerify } from './commands/manifest.js'
 import { runPinsApprove, runPinsList, runPinsRevoke } from './commands/pins.js'
+import { parsePrivateKey, readPrivateKey } from './commands/private-key.js'
 import { runVerify } from './commands/verify.js'
 import { safeReport, safeText } from './terminal-safe.js'
 
@@ -46,16 +47,24 @@ usage:
                                         --pick, --command <stdio>, --url <http>, --bearer-token,
                                         --output <dir>, --port-base <n>, --timeout-ms <n>, --dry-run,
                                         --approve-changes (accept tools that differ from the
-                                        ones approved in an earlier import)
+                                        ones approved in an earlier import),
+                                        --allow-project-servers (run commands from
+                                        ./.cursor/mcp.json and ./.codex/config.toml without
+                                        asking; without a terminal they are skipped otherwise)
                                  (interactive when no --from / --command / --url is passed)
   glyph keys init                generate the first keypair + registry
                                  flags: --file <path> (defaults to keys.json),
-                                        --server-id <id>
+                                        --server-id <id>,
+                                        --private-key-out <path>,
+                                        --force (replace an existing registry,
+                                        discarding its key history)
   glyph keys rotate              rotate the active key — requires the previous
-                                 private key via --previous-private-key <hex>
+                                 private key via --previous-private-key-file <path|->
+                                 flags: --file <path>, --private-key-out <path>
   glyph keys revoke <fingerprint>
                                  revoke a key (cannot be the active one)
-                                 flags: --active-private-key <hex>, --reason <text>
+                                 flags: --active-private-key-file <path|->,
+                                        --reason <text>, --file <path>
   glyph keys list                show the registry contents
   glyph --version
   glyph --help
@@ -65,7 +74,21 @@ Pins are stored at ~/.glyph/pins.json and parked updates at
 point at a project-local store. Both files are safe to share with a running
 agent: every write takes a lock file next to the store (<file>.lock).
 
-Key registry is stored at ./keys.json by default. See RFC-0001 for details.`
+Key registry is stored at ./keys.json by default. See RFC-0001 for details.
+
+Private keys: <path|-> names a file that holds the key, or "-" to read it from
+stdin. --private-key-out writes the new key to a file it creates (mode 0600,
+never overwritten) instead of printing it. --previous-private-key <hex> and
+--active-private-key <hex> are deprecated: arguments show in the process list
+and in shell history.`
+
+/** The options each `keys` subcommand takes. */
+const KEYS_OPTIONS: Record<string, string[]> = {
+  init: ['file', 'server-id', 'private-key-out', 'force'],
+  rotate: ['file', 'previous-private-key', 'previous-private-key-file', 'private-key-out'],
+  revoke: ['file', 'active-private-key', 'active-private-key-file', 'reason'],
+  list: ['file'],
+}
 
 const argv = process.argv.slice(2)
 const [command, ...args] = argv
@@ -248,6 +271,7 @@ try {
           dryRun: Boolean(flags['dry-run']),
           timeoutMs,
           approveChanges: Boolean(flags['approve-changes']),
+          allowProjectServers: Boolean(flags['allow-project-servers']),
         },
       })
       if (!flags['dry-run']) {
@@ -263,41 +287,50 @@ try {
         'file',
         'server-id',
         'previous-private-key',
+        'previous-private-key-file',
         'active-private-key',
+        'active-private-key-file',
+        'private-key-out',
         'reason',
       ])
-      const sub = rest[0]
+      const sub = rest[0] ?? ''
+      const known = KEYS_OPTIONS[sub]
+      if (!known) fail('keys <init|rotate|revoke|list>')
+      // A mistyped option must not be ignored: the value after it may be a key.
+      // Only the name is repeated, never what follows an "=".
+      const unknown = Object.keys(flags).find((name) => !known.includes(name))
+      if (unknown !== undefined) {
+        fail(`keys ${sub}: unknown option --${unknown.split('=')[0]}`)
+      }
+      const privateKeyOut = flags['private-key-out'] as string | undefined
       const file = (flags.file as string | undefined) ?? './keys.json'
       if (sub === 'init') {
         const { ok, report } = await runKeysInit({
           file,
           serverId: flags['server-id'] as string | undefined,
+          privateKeyOut,
+          force: Boolean(flags.force),
         })
         print(report)
+        if (privateKeyOut === undefined) warnKeyPrinted()
         process.exit(ok ? 0 : 1)
       }
       if (sub === 'rotate') {
-        const previousPrivateKey = flags['previous-private-key'] as string | undefined
-        if (!previousPrivateKey) {
-          fail('keys rotate requires --previous-private-key <hex>')
-        }
         const { ok, report } = await runKeysRotate({
           file,
-          previousPrivateKey,
+          previousPrivateKey: await privateKeyFlag(flags, 'previous-private-key'),
+          privateKeyOut,
         })
         print(report)
+        if (ok && privateKeyOut === undefined) warnKeyPrinted()
         process.exit(ok ? 0 : 1)
       }
       if (sub === 'revoke') {
         const fingerprint = rest[1]
         if (!fingerprint) fail('keys revoke requires a fingerprint')
-        const activePrivateKey = flags['active-private-key'] as string | undefined
-        if (!activePrivateKey) {
-          fail('keys revoke requires --active-private-key <hex>')
-        }
         const { ok, report } = await runKeysRevoke(fingerprint, {
           file,
-          activePrivateKey,
+          activePrivateKey: await privateKeyFlag(flags, 'active-private-key'),
           reason: flags.reason as string | undefined,
         })
         print(report)
@@ -308,7 +341,6 @@ try {
         print(report)
         process.exit(ok ? 0 : 1)
       }
-      fail('keys <init|rotate|revoke|list>')
       break
     }
     case '--version':
@@ -327,6 +359,32 @@ try {
   // Error messages can quote card names, server responses or store contents.
   console.error(`glyph: ${safeText(err instanceof Error ? err.message : String(err))}`)
   process.exit(1)
+}
+
+/** The key given as `--<name>-file <path|->`, or as the deprecated `--<name> <hex>`. */
+async function privateKeyFlag(
+  flags: Record<string, string | boolean>,
+  name: 'previous-private-key' | 'active-private-key',
+): Promise<string> {
+  const inline = flags[name] as string | undefined
+  const path = flags[`${name}-file`] as string | undefined
+  if (inline !== undefined && path !== undefined) {
+    fail(`pass --${name}-file or --${name}, not both`)
+  }
+  if (path !== undefined) return readPrivateKey(path, `--${name}-file`)
+  if (inline === undefined) fail(`this command requires --${name}-file <path|->`)
+  console.error(
+    `glyph: warning: --${name} is deprecated: command-line arguments are visible in the process ` +
+      `list and saved in shell history. Use --${name}-file <path|-> instead.`,
+  )
+  return parsePrivateKey(inline, `--${name}`)
+}
+
+function warnKeyPrinted(): void {
+  console.error(
+    'glyph: warning: the private key is printed above, where terminal scrollback and CI logs ' +
+      'keep it. Use --private-key-out <path> to store it in a file instead.',
+  )
 }
 
 /**

@@ -16,7 +16,15 @@ from .verify import (
     verify_receipt,
     verify_manifest,
     verify_key_registry,
+    verify_key_registry_update,
     resolve_key,
+)
+from .errors import (
+    GlyphKeyRegistryError,
+    GlyphKeyRevokedError,
+    GlyphNotApprovedError,
+    GlyphRevokedError,
+    GlyphVerificationError,
 )
 from .client import Client
 from .pin_store import Pin, MemoryPinStore, FilePinStore
@@ -35,7 +43,13 @@ __all__ = [
     "verify_receipt",
     "verify_manifest",
     "verify_key_registry",
+    "verify_key_registry_update",
     "resolve_key",
+    "GlyphKeyRegistryError",
+    "GlyphKeyRevokedError",
+    "GlyphNotApprovedError",
+    "GlyphRevokedError",
+    "GlyphVerificationError",
     "Client",
     "Pin",
     "MemoryPinStore",

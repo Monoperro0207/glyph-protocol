@@ -4,6 +4,7 @@ import { stdin, stdout } from 'node:process'
 import { createInterface } from 'node:readline/promises'
 import { safeText } from '../../terminal-safe.js'
 import { ADAPTERS, ALL_CLIENT_IDS } from './clients/index.js'
+import { type Ask, requireConsent } from './consent.js'
 import { checkExistingLock, emitServerProject, emitTopLevelIndex } from './emitter.js'
 import { importOneServer } from './importer.js'
 import { type ManualOptions, manualConfig } from './manual.js'
@@ -24,6 +25,8 @@ export interface RunImportMcpInput {
   pick?: boolean
   manual?: ManualOptions
   options: ImportOptions
+  /** How to question the user. Defaults to the terminal, when there is one. */
+  ask?: Ask
 }
 
 /**
@@ -53,12 +56,27 @@ export async function runImportMcp(input: RunImportMcpInput): Promise<ImportResu
   const imported: ImportedServer[] = []
   const skipped: SkippedServer[] = []
   let port = input.options.portBase
+  // Both ends must be a terminal: a redirected prompt is one nobody reads.
+  const ask = input.ask ?? (stdin.isTTY && stdout.isTTY ? askOnTerminal : undefined)
+  // Directory name → the server written there. `safeDirName` lower-cases, so
+  // names that differ only in case collide, as they would on macOS and Windows.
+  const taken = new Map<string, string>()
 
   for (const config of configs) {
     try {
+      const dirName = safeDirName(config.name)
+      const owner = taken.get(dirName)
+      if (owner !== undefined) {
+        throw new Error(
+          `not imported: ${JSON.stringify(config.name)} maps to the directory "${dirName}", ` +
+            `already used by ${JSON.stringify(owner)}. Rename one of them in the client config.`,
+        )
+      }
+      await requireConsent(config, input.options.allowProjectServers, ask)
       const glyphs = await importOneServer(config, input.options.timeoutMs)
-      const outDir = join(input.options.output, safeDirName(config.name))
+      const outDir = join(input.options.output, dirName)
       if (!input.options.approveChanges) await checkExistingLock(outDir, glyphs)
+      taken.set(dirName, config.name)
       const result = await emitServerProject(config, glyphs, port, outDir)
       imported.push(result)
       port++
@@ -104,6 +122,15 @@ async function resolveConfigs(input: RunImportMcpInput): Promise<McpServerConfig
   }
   // Interactive mode: detect everything, ask user.
   return await interactiveSelect()
+}
+
+async function askOnTerminal(question: string): Promise<string> {
+  const rl = createInterface({ input: stdin, output: stdout })
+  try {
+    return await rl.question(question)
+  } finally {
+    rl.close()
+  }
 }
 
 async function interactiveSelect(): Promise<McpServerConfig[]> {
@@ -164,7 +191,7 @@ async function pickFromList(
         c.transport.kind === 'stdio'
           ? `${c.transport.command} ${(c.transport.args ?? []).join(' ')}`
           : c.transport.url
-      console.log(`  ${i + 1}) ${safeText(c.name)} → ${safeText(t)}`)
+      console.log(`  ${i + 1}) ${safeText(c.name)} → ${safeText(t)}${originNote(c)}`)
     })
     const pick = (
       await rl.question('\nWhich to import? [comma-separated indices, or "all"]: ')
@@ -191,11 +218,15 @@ function printDryRunPlan(configs: McpServerConfig[], options: ImportOptions): vo
         ? `${c.transport.command} ${(c.transport.args ?? []).join(' ')}`
         : c.transport.url
     console.log(
-      `  - ${safeText(c.source)}/${safeText(c.name)} → port ${port}, transport ${safeText(c.transport.kind)}: ${safeText(t)}`,
+      `  - ${safeText(c.source)}/${safeText(c.name)} → port ${port}, transport ${safeText(c.transport.kind)}: ${safeText(t)}${originNote(c)}`,
     )
     port++
   }
   console.log('\n(no files written — drop --dry-run to commit)')
+}
+
+function originNote(c: McpServerConfig): string {
+  return c.projectLocal ? ` (project-local: ${safeText(c.configFile)})` : ''
 }
 
 function safeDirName(raw: string): string {

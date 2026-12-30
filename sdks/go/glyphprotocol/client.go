@@ -103,12 +103,26 @@ func (c *Client) Lexicon(ctx context.Context) ([]map[string]any, error) {
 	return out, decode(res, &out)
 }
 
+// glyphPath builds the path of a glyph endpoint. url.PathEscape leaves dots
+// alone, and servers resolve dot and empty segments, so the names it rejects
+// would reach another endpoint.
+func glyphPath(name, suffix string) (string, error) {
+	if name == "" || name == "." || name == ".." {
+		return "", fmt.Errorf("glyph: invalid glyph name %q", name)
+	}
+	return "/glyphs/" + url.PathEscape(name) + suffix, nil
+}
+
 // GetCard fetches /glyphs/:name?depth=rich (or your override).
 func (c *Client) GetCard(ctx context.Context, name, depth string) (map[string]any, error) {
 	if depth == "" {
 		depth = "rich"
 	}
-	res, err := c.do(ctx, "GET", "/glyphs/"+url.PathEscape(name)+"?depth="+url.QueryEscape(depth), nil)
+	path, err := glyphPath(name, "?depth="+url.QueryEscape(depth))
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.do(ctx, "GET", path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +146,11 @@ func (c *Client) GetKeyRegistry(ctx context.Context) (map[string]any, error) {
 
 // Prepare obtains a confirmation ticket for a glyph that requires one.
 func (c *Client) Prepare(ctx context.Context, name string, input map[string]any) (map[string]any, error) {
-	res, err := c.do(ctx, "POST", "/glyphs/"+url.PathEscape(name)+"/prepare", map[string]any{"input": input})
+	path, err := glyphPath(name, "/prepare")
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.do(ctx, "POST", path, map[string]any{"input": input})
 	if err != nil {
 		return nil, err
 	}
@@ -148,6 +166,10 @@ type CallOptions struct {
 
 // Call performs POST /glyphs/:name/call and returns the sealed envelope.
 func (c *Client) Call(ctx context.Context, name string, input map[string]any, opts CallOptions) (map[string]any, error) {
+	path, err := glyphPath(name, "/call")
+	if err != nil {
+		return nil, err
+	}
 	body := map[string]any{"input": input}
 	if opts.ConfirmationToken != "" {
 		body["confirmationToken"] = opts.ConfirmationToken
@@ -155,7 +177,7 @@ func (c *Client) Call(ctx context.Context, name string, input map[string]any, op
 	if opts.CallID != "" {
 		body["callId"] = opts.CallID
 	}
-	res, err := c.do(ctx, "POST", "/glyphs/"+url.PathEscape(name)+"/call", body)
+	res, err := c.do(ctx, "POST", path, body)
 	if err != nil {
 		return nil, err
 	}

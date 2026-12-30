@@ -158,7 +158,9 @@ def _check_key_registry(registry: dict, genesis_fingerprint: Optional[str]) -> b
     keys = registry["keys"]
     if not isinstance(registry["serverId"], str) or not isinstance(registry["issuedAt"], str):
         return False
-    if not isinstance(registry["ttlSeconds"], (int, float)) or not isinstance(keys, list):
+    ttl = registry["ttlSeconds"]
+    # `bool` is an `int` in Python, but not a number in the other SDKs.
+    if isinstance(ttl, bool) or not isinstance(ttl, (int, float)) or not isinstance(keys, list):
         return False
     by_fp: dict[str, dict] = {}
     for entry in keys:
@@ -201,6 +203,48 @@ def _check_key_registry(registry: dict, genesis_fingerprint: Optional[str]) -> b
     return _verify_hex(
         active["publicKey"], _registry_payload(registry), registry["signature"]
     )
+
+
+def verify_key_registry_update(previous: dict, next: dict) -> bool:
+    """Verifies that `next` extends `previous`, a registry accepted earlier.
+
+    Both must verify and start from the same genesis. Every entry of `previous`
+    must be in `next` with the same signed fields, and still revoked if it was.
+    Only the genesis may change its `validFrom`: no parent key signs it, and a
+    server may rebuild that entry on every start. New entries and new
+    revocations are allowed, but not a new entry signed by a key that
+    `previous` already lists as revoked. A client that keeps the last registry it accepted
+    can so refuse an older one, or a fork, that hides a revocation it has
+    already seen. Malformed input returns False.
+    """
+    try:
+        return _check_key_registry_update(previous, next)
+    except Exception:  # untrusted JSON: fail closed on any missing or odd value
+        return False
+
+
+def _check_key_registry_update(previous: dict, following: dict) -> bool:
+    if not verify_key_registry(previous):
+        return False
+    genesis = [e for e in previous["keys"] if e.get("signedBy") is None][0]
+    if not verify_key_registry(following, genesis_fingerprint=genesis["fingerprint"]):
+        return False
+    known = {e["fingerprint"] for e in previous["keys"]}
+    revoked = {e["fingerprint"] for e in previous["keys"] if e.get("revokedAt") is not None}
+    # Only whoever took a revoked key would still sign with it.
+    if any(e["fingerprint"] not in known and e.get("signedBy") in revoked for e in following["keys"]):
+        return False
+    by_key = {e["publicKey"].lower(): e for e in following["keys"]}
+    for entry in previous["keys"]:
+        kept = by_key.get(entry["publicKey"].lower())
+        if kept is None:
+            return False
+        # The genesis was matched above, and its validFrom may change.
+        if entry is not genesis and _entry_payload(kept) != _entry_payload(entry):
+            return False
+        if entry.get("revokedAt") is not None and kept.get("revokedAt") is None:
+            return False
+    return True
 
 
 _RFC_3339 = re.compile(

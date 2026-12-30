@@ -4,6 +4,7 @@ dist/
 *.tsbuildinfo
 .env
 .env.local
+*.key
 .npmrc
 .DS_Store
 

@@ -116,6 +116,19 @@ test('init production-server profile includes strictProduction in scaffold', asy
   })
 })
 
+test('init keeps env and key files out of git and keeps the key off the screen', async () => {
+  await withTempDir(async (dir) => {
+    for (const profile of ['production-server', 'mcp-bridge'] as const) {
+      const target = join(dir, profile)
+      const steps = await runInit(target, { profile })
+      assert.match(steps, /glyph keys init .*--private-key-out glyph\.key/)
+      const ignored = await readFile(join(target, '.gitignore'), 'utf8')
+      assert.match(ignored, /^\.env$/m)
+      assert.match(ignored, /^\*\.key$/m)
+    }
+  })
+})
+
 test('init mcp-bridge profile scaffolds an MCP-aware server', async () => {
   await withTempDir(async (dir) => {
     const target = join(dir, 'mcp')

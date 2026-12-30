@@ -98,6 +98,14 @@ it for the same callers. The field is an additive part of `1.0`: a server that
 predates it ignores it and runs its current card, so a consumer MUST NOT rely on
 it alone and SHOULD still check the receipt's `glyphId`.
 
+`callId` is signed into the receipt as `clientCallId`. A server MUST reject one
+that is not a string, or that contains line breaks, tabs or any character §8.3
+strips, with `400 VALIDATION_FAILED`, and SHOULD limit its length. It MUST NOT
+normalize it: the receipt carries the value as sent. A server that deduplicates
+on `callId` MUST NOT replay a recorded response to another caller, or for an
+`input` that is not the same JSON value. Callers that a server does not
+authenticate count as one caller, and it SHOULD warn its operator about it.
+
 The server, in order: resolves the glyph (`404`), compares `expectedGlyphId`
 (`409`), validates `input` against the card's input schema (`400`), enforces the
 confirmation gate if required (`403`), runs the handler under a timeout, validates the handler's output
@@ -129,10 +137,11 @@ executed by a bare `POST /call`. The metadata is enforced, not advisory.
 
 1. The consumer calls `POST /glyphs/:name/prepare` with the intended input.
 2. The server validates the input and returns a `ConfirmationTicket` with a
-   single-use `confirmationToken` bound to that exact glyph and input, and an
-   `expiresAt` (the reference server uses a 5-minute TTL).
+   single-use `confirmationToken` bound to that exact glyph, caller and input as
+   sent, and an `expiresAt` (the reference server uses a 5-minute TTL).
 3. The consumer reviews `ticket.cost` and, if it approves, calls
-   `POST /glyphs/:name/call` with the `confirmationToken`.
+   `POST /glyphs/:name/call` with the `confirmationToken`. It MUST send the same
+   `input` it sent to `prepare`, not `ticket.input`, which is the parsed form.
 
 A token is consumed on use. A call to a `requiresConfirmation` glyph with no
 token gets `403 CONFIRMATION_REQUIRED`; with an expired, already-used, or
@@ -150,7 +159,7 @@ is human-readable and MUST NOT be matched on.
 | `PROTOCOL_VERSION_UNSUPPORTED` | 426 | Handshake protocol version mismatch |
 | `NOT_FOUND` | 404 | No glyph with that name |
 | `GLYPH_CHANGED` | 409 | The glyph is not the card named by `expectedGlyphId` |
-| `VALIDATION_FAILED` | 400 | Input failed the card's input schema |
+| `VALIDATION_FAILED` | 400 | Request body or input failed validation |
 | `CONFIRMATION_REQUIRED` | 403 | Glyph requires a confirmation token |
 | `INVALID_CONFIRMATION` | 403 | Token expired, used, or mismatched |
 | `CONFIRMATION_BACKLOG_FULL` | 503 | Too many unexpired confirmation tickets; retry after `Retry-After` |
@@ -215,7 +224,8 @@ does.
 ### 8.2 Signatures and receipts
 
 On `register()`, a server signs the card's `id` with its ed25519 key and embeds
-`publicKey` and `signature`. Every successful call also produces a signed
+`publicKey` and `signature`. It MUST first recompute the `id` from the card's
+content and refuse a card whose `id` differs. Every successful call also produces a signed
 [`CallReceipt`](schemas/call-receipt.schema.json), returned inside the
 `SealedEnvelope`.
 
@@ -226,6 +236,9 @@ format. As of version **0.3**, the `callId` is always server-generated
 This change is documented in [RFC-0005](rfcs/RFC-0005-receipt-callid.md).
 Receipts at 0.2 (where `callId` could be client-controlled) remain valid
 but are no longer produced by the reference server.
+
+`inputHash` covers the input after schema parsing. Values with no JSON form of
+their own, such as a date object, are not told apart by it.
 
 What these signatures do and do not prove — and the limits of treating tool
 output as inert — is the subject of [`trust.md`](trust.md).
@@ -389,7 +402,10 @@ JSON Schema (draft 2020-12) for every wire message lives in
 ## 10. Conformance
 
 `@glyphp/conformance` is an executable suite that points at any Glyph
-server and checks it against this document.
+server and checks it against this document. The `secure` (default) and
+`production` profiles fail a level when a mandatory check cannot run; the update
+manifest is the one optional check. A published manifest must be signed by the
+card's key, and a published key registry must list the keys that sign the cards.
 
 ## 11. Key registry (optional)
 

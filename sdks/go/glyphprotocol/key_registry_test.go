@@ -385,3 +385,113 @@ func TestKeyRegistryPublicKeyMustBeLowerCaseHex(t *testing.T) {
 	key.fp = FingerprintKey(key.pub)
 	assertVerifies(t, "upper-case publicKey", signedRegistry(t, key, regEntry(t, key, regT0, nil)), false)
 }
+
+func assertExtends(t *testing.T, name string, previous, next map[string]any, want bool) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("%s: panicked: %v", name, r)
+		}
+	}()
+	ok, err := VerifyKeyRegistryUpdate(previous, next)
+	if ok != want {
+		t.Errorf("%s: VerifyKeyRegistryUpdate = %v, want %v (err: %v)", name, ok, want, err)
+	}
+	if want && err != nil {
+		t.Errorf("%s: unexpected error: %v", name, err)
+	}
+}
+
+func TestKeyRegistryUpdateAcceptsNewEntriesAndRevocations(t *testing.T) {
+	a, b, entryA, entryB := rotated(t)
+	c := newTestKey(t)
+	first := signedRegistry(t, a, regEntry(t, a, regT0, nil))
+	second := signedRegistry(t, b, entryA, entryB)
+	revoked := map[string]any{"revokedAt": regT1, "revocationReason": "compromise"}
+	third := signedRegistry(t, c, regEntry(t, c, regT1, &b), with(entryB, revoked), with(entryA, revoked))
+	assertExtends(t, "itself", first, first, true)
+	assertExtends(t, "rotation", first, second, true)
+	assertExtends(t, "revocations", second, third, true)
+	assertExtends(t, "both steps", first, third, true)
+
+	nilSignedBy := signedRegistry(t, b, with(entryA, map[string]any{"signedBy": nil}), entryB)
+	assertExtends(t, "genesis signedBy nil", second, nilSignedBy, true)
+}
+
+func TestKeyRegistryUpdateRejectsLostRevocation(t *testing.T) {
+	_, b, entryA, entryB := rotated(t)
+	before := signedRegistry(t, b, entryA, entryB)
+	null := signedRegistry(t, b, with(entryA, map[string]any{"revokedAt": nil}), entryB)
+	for _, revokedAt := range []any{regT1, "", false, float64(0)} {
+		after := signedRegistry(t, b, with(entryA, map[string]any{"revokedAt": revokedAt}), entryB)
+		assertExtends(t, "new revocation", before, after, true)
+		assertExtends(t, "older registry", after, before, false)
+		assertExtends(t, "revokedAt nil", after, null, false)
+	}
+	assertExtends(t, "nil is not a revocation", null, before, true)
+}
+
+func TestKeyRegistryUpdateRejectsForks(t *testing.T) {
+	a, b, entryA, entryB := rotated(t)
+	c := newTestKey(t)
+	entryC := regEntry(t, c, regT1, &b)
+	revokedA := with(entryA, map[string]any{"revokedAt": regT1})
+	seen := signedRegistry(t, c, entryA, entryB, entryC)
+
+	cases := []struct {
+		name           string
+		previous, next map[string]any
+	}{
+		{"entry left out", signedRegistry(t, b, revokedA, entryB),
+			signedRegistry(t, c, regEntry(t, a, regT0, nil), regEntry(t, c, regT1, &a))},
+		{"another genesis", signedRegistry(t, b, entryA, entryB),
+			signedRegistry(t, c, regEntry(t, c, regT0, nil))},
+		{"same keys under a new root", signedRegistry(t, b, regEntry(t, b, regT1, nil)),
+			signedRegistry(t, c, regEntry(t, c, regT0, nil), regEntry(t, b, regT1, &c))},
+		{"validFrom changed", seen, signedRegistry(t, c, entryA, regEntry(t, b, regT0, &a), entryC)},
+		{"signedBy changed", seen, signedRegistry(t, c, entryA, entryB, regEntry(t, c, regT1, &a))},
+		{"new key signed by a revoked one", signedRegistry(t, b, revokedA, entryB),
+			signedRegistry(t, c, revokedA, entryB, regEntry(t, c, regT1, &a))},
+		{"known key revoked by the fork", signedRegistry(t, b, revokedA, entryB),
+			signedRegistry(t, c, revokedA, with(entryB, map[string]any{"revokedAt": regT1}), regEntry(t, c, regT1, &a))},
+	}
+	for _, tc := range cases {
+		assertVerifies(t, tc.name, tc.next, true)
+		assertExtends(t, tc.name, tc.previous, tc.next, false)
+	}
+}
+
+func TestKeyRegistryUpdateAcceptsGenesisRebuiltWithAnotherValidFrom(t *testing.T) {
+	a, b, entryA, entryB := rotated(t)
+	restarted := with(entryA, map[string]any{"validFrom": regT1})
+	revoked := map[string]any{"revokedAt": regT1}
+	before := signedRegistry(t, b, entryA, entryB)
+	seenRevoked := signedRegistry(t, b, with(entryA, revoked), entryB)
+
+	// One key, as a server that rebuilds its registry on every start.
+	assertExtends(t, "single key restart", signedRegistry(t, a, regEntry(t, a, regT0, nil)),
+		signedRegistry(t, a, regEntry(t, a, regT1, nil)), true)
+	assertExtends(t, "restart", before, signedRegistry(t, b, restarted, entryB), true)
+	assertExtends(t, "restart keeps the revocation", seenRevoked,
+		signedRegistry(t, b, with(restarted, revoked), entryB), true)
+	// The restart must not drop a revocation, nor touch what a parent signed.
+	assertExtends(t, "restart drops the revocation", seenRevoked,
+		signedRegistry(t, b, restarted, entryB), false)
+	assertExtends(t, "other validFrom changed", before,
+		signedRegistry(t, b, restarted, regEntry(t, b, regT0, &a)), false)
+}
+
+func TestKeyRegistryUpdateNeedsBothRegistriesToVerify(t *testing.T) {
+	_, b, entryA, entryB := rotated(t)
+	good := signedRegistry(t, b, entryA, entryB)
+	for _, bad := range []map[string]any{
+		nil,
+		{},
+		with(good, map[string]any{"keys": nil}),
+		with(good, map[string]any{"serverId": "evil.test"}),
+	} {
+		assertExtends(t, "bad next", good, bad, false)
+		assertExtends(t, "bad previous", bad, good, false)
+		assertExtends(t, "both bad", bad, bad, false)
+	}
+}

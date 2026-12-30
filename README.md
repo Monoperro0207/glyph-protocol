@@ -104,8 +104,8 @@ recommended starting point for anything you plan to deploy (Node 20 or later):
 npm install -g @glyphp/cli
 glyph init my-server --profile production-server
 cd my-server && npm install
-glyph keys init --file keys.json   # prints publicKey and privateKey
-export GLYPH_PUBLIC_KEY=<publicKey> GLYPH_PRIVATE_KEY=<privateKey>
+glyph keys init --file keys.json --private-key-out glyph.key   # prints publicKey, stores the private key
+export GLYPH_PUBLIC_KEY=<publicKey> GLYPH_PRIVATE_KEY="$(cat glyph.key)"
 export GLYPH_AUTH_TOKEN=<any long random secret>
 npm start
 ```
@@ -135,6 +135,12 @@ glyph import mcp                       # interactive picker
 glyph import mcp --from claude-desktop # all MCPs in your Claude Desktop config
 glyph import mcp --command "npx -y @modelcontextprotocol/server-everything"
 ```
+
+Importing runs each server's command. A command from `.cursor/mcp.json` or
+`.codex/config.toml` in the current directory runs only if you approve it
+(default no); without a terminal it is skipped unless you pass
+`--allow-project-servers`. Commands from your own configs run from your home
+directory, so use absolute paths in them.
 
 Output: `glyph-imports/<name>/server.ts` per MCP plus a markdown
 `IMPORT_REPORT.md` listing what was imported, what was skipped (with
@@ -436,11 +442,12 @@ const client = new GlyphClient({
 })
 ```
 
-This gates provider identity and signing-key membership. HTTP discovery is
-opt-in on the resolver, and genesis pins are per resolver instance unless the
-caller persists and restores them. Typed provider policy fields exist for
-future policy layers, but current enforcement should be treated as provider/key
-enforcement unless your application adds stricter checks.
+This gates provider identity and signing-key membership, and enforces the
+`policies` of the trust entry (allowed risk tiers, attestation and receipt
+verification) on every call. HTTP discovery is opt-in: a domain vouches for
+itself there, so only domains listed in `allowedDomains`, or whose key you pin
+in `genesis`, are asked. Genesis pins are per resolver instance unless the
+caller persists and restores them.
 
 This governs the **card** — the declared contract. It cannot catch a provider
 that keeps the card byte-identical and silently changes the handler's
@@ -494,7 +501,8 @@ badge a server can publish:
 
 ```bash
 pnpm exec glyph-conformance https://your-server.example \
-  --level all \
+  --level production \
+  --auth-token "$GLYPH_AUTH_TOKEN" \
   --fixture-echo conformance-echo \
   --fixture-requires-confirmation conformance-requires-confirmation \
   --fixture-slow conformance-slow \

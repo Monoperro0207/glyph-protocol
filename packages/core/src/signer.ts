@@ -21,6 +21,8 @@ import { signGlyph, signManifest, signReceipt } from './index.js'
 export interface GlyphSigner {
   readonly publicKey: string
 
+  // Implementations must refuse a card whose `id` differs from
+  // `computeGlyphId(card)`, as `signGlyph` does. GlyphServer checks it too.
   signGlyph(card: GlyphCard): Promise<string>
   signGlyphSync(card: GlyphCard): string
 

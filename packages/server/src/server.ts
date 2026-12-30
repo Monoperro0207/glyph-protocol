@@ -4,6 +4,7 @@ import type { GlyphKeyPair, GlyphSigner, KeyRegistrySource } from '@glyphp/core'
 import {
   applyDepth,
   canonicalHash,
+  computeGlyphId,
   Ed25519Signer,
   generateKeyPair,
   sanitize,
@@ -13,6 +14,7 @@ import {
 import type {
   CallReceipt,
   ConfirmationTicket,
+  GlyphCard,
   HandshakeRequest,
   HandshakeResponse,
   UpdateManifest,
@@ -24,7 +26,7 @@ import { Hono } from 'hono'
 import type { GlyphDefinition } from './define.js'
 import { errorResponse } from './errors.js'
 import type { AuthConfig, RateLimitConfig } from './middleware.js'
-import { authMiddleware, buildVerify, rateLimitMiddleware } from './middleware.js'
+import { authMiddleware, buildVerify, callerIdentity, rateLimitMiddleware } from './middleware.js'
 import type { CallerPrincipal, PolicyResolver } from './policy.js'
 import { missingScopes } from './policy.js'
 import type { ConfirmationStore, DedupeStore, RateLimitStore } from './stores.js'
@@ -37,6 +39,10 @@ const CONFIRMATION_TTL_MS = 5 * 60_000
 const MAX_PENDING_CONFIRMATIONS = 10_000
 const DEFAULT_CALL_TIMEOUT_MS = 30_000
 const MAX_BODY_BYTES = 1_048_576
+// The callId is signed into the receipt, so its size is bounded.
+const MAX_CALL_ID_LENGTH = 256
+const MAX_BODY_DEPTH = 512
+const CARD_DEPTHS = ['minimal', 'standard', 'rich'] as const
 
 /**
  * Minimal logging seam. Defaults to `console`; inject a structured logger
@@ -53,10 +59,40 @@ class HandlerTimeoutError extends Error {}
 /** Thrown when a request body cannot be parsed as JSON. */
 class MalformedJsonError extends Error {}
 
+/** Thrown when a request body is valid JSON but cannot be accepted. The message is sent. */
+class InvalidBodyError extends Error {}
+
 /** Thrown when the request body exceeds the size limit. */
 class PayloadTooLargeError extends Error {}
 
-/** Reads and parses a JSON request body, enforcing a size limit. */
+/**
+ * Reads a request body in chunks and stops as soon as it exceeds the limit,
+ * whatever Content-Length says (it is absent from chunked requests).
+ */
+async function readBody(c: Context, maxBytes: number): Promise<Uint8Array<ArrayBuffer>> {
+  const chunks: Uint8Array[] = []
+  let size = 0
+  const reader = c.req.raw.body?.getReader()
+  while (reader) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => {})
+      throw new PayloadTooLargeError()
+    }
+    chunks.push(value)
+  }
+  const body = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) {
+    body.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return body
+}
+
+/** Reads and parses a request body that must be a JSON object, enforcing a size limit. */
 async function readJson<T>(c: Context, maxBytes: number): Promise<T> {
   const contentLength = c.req.header('content-length')
   if (contentLength) {
@@ -65,23 +101,113 @@ async function readJson<T>(c: Context, maxBytes: number): Promise<T> {
       throw new PayloadTooLargeError()
     }
   }
+  let body: Uint8Array<ArrayBuffer>
   try {
-    // When Content-Length is absent, read the full body and measure its byte size
-    // as a defense-in-depth fallback before parsing.
-    if (!contentLength) {
-      const raw = await c.req.raw.clone().arrayBuffer()
-      if (raw.byteLength > maxBytes) {
-        throw new PayloadTooLargeError()
-      }
-      const text = new TextDecoder().decode(raw)
-      return JSON.parse(text) as T
-    }
-    return (await c.req.json()) as T
+    body = await readBody(c, maxBytes)
   } catch (err) {
     if (err instanceof PayloadTooLargeError) throw err
-    if (err instanceof SyntaxError) throw new MalformedJsonError()
     throw new MalformedJsonError()
   }
+  // The stream is spent: put the bytes back for a policy resolver that reads them.
+  // Built from its parts, because a native Request refuses the Node adapter's own.
+  const { url, method, headers, signal } = c.req.raw
+  c.req.raw = new Request(url, { method, headers, signal, body })
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(body))
+  } catch {
+    throw new MalformedJsonError()
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new InvalidBodyError('Request body must be a JSON object')
+  }
+  assertHashable(parsed)
+  return parsed as T
+}
+
+/**
+ * Refuses what has no canonical form of its own: `1e999` parses to `Infinity`,
+ * which hashes as `null`, and hashing a value nested too deeply overflows the
+ * stack. The walk goes level by level, so it cannot overflow itself.
+ */
+function assertHashable(body: object): void {
+  let level: unknown[] = [body]
+  for (let depth = 1; level.length > 0; depth++) {
+    if (depth > MAX_BODY_DEPTH) {
+      throw new InvalidBodyError(`Request body is nested more than ${MAX_BODY_DEPTH} levels deep`)
+    }
+    const next: unknown[] = []
+    for (const node of level) {
+      for (const value of Object.values(node as object)) {
+        if (typeof value === 'number' && !Number.isFinite(value)) {
+          throw new InvalidBodyError('Request body holds a number out of range')
+        }
+        if (value !== null && typeof value === 'object') next.push(value)
+      }
+    }
+    level = next
+  }
+}
+
+/**
+ * The commitment stored with a confirmation ticket. It covers the caller as
+ * well as the input, so a leaked token is useless to anyone else, and custom
+ * stores need no new field. `raw` is the input as sent: the parsed one alone
+ * is not enough, because a Date, Set or Map in it hashes as `{}`.
+ */
+function confirmationHash(raw: unknown, input: unknown, caller: Record<string, string>): string {
+  return canonicalHash({ raw, input, caller })
+}
+
+/** Refuses a card whose id is not its own, before any signer sees it. */
+function assertCardId(card: GlyphCard): void {
+  if (computeGlyphId(card) !== card.id) {
+    throw new Error(`Cannot register "${card.name}": the card id does not match its content`)
+  }
+}
+
+/**
+ * True for a callId that can be signed into the receipt and written to an audit
+ * log as it is: bounded, valid Unicode, and free of the characters sanitize()
+ * strips and of the line breaks and tabs it keeps. Visible text that NFKC would rewrite is
+ * fine, so that finding is ignored.
+ */
+function isValidCallId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= MAX_CALL_ID_LENGTH &&
+    !/[\t\n\r\u2028\u2029\p{Surrogate}]/u.test(value) &&
+    sanitize(value).report.findings.every((f) => f.kind === 'nfkc-normalized')
+  )
+}
+
+/** How many problems of one value are sent back: a list of wrong items can hold thousands. */
+const MAX_REPORTED_ISSUES = 50
+
+function invalidValue(
+  c: Context,
+  status: 400 | 502,
+  code: 'VALIDATION_FAILED' | 'OUTPUT_VALIDATION_FAILED',
+  message: string,
+  issues: readonly unknown[],
+) {
+  return issues.length <= MAX_REPORTED_ISSUES
+    ? errorResponse(c, status, code, message, issues)
+    : errorResponse(
+        c,
+        status,
+        code,
+        `${message} (first ${MAX_REPORTED_ISSUES} of ${issues.length} problems)`,
+        issues.slice(0, MAX_REPORTED_ISSUES),
+      )
+}
+
+/**
+ * The input is required, but a permissive schema accepts `undefined`, which has
+ * no canonical form: it cannot be hashed into a ticket or a receipt.
+ */
+function missingInput(c: Context) {
+  return errorResponse(c, 400, 'VALIDATION_FAILED', 'input is required')
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, onTimeout?: () => void): Promise<T> {
@@ -108,6 +234,7 @@ export class GlyphServer {
   private rateLimitStore?: RateLimitStore
   private dedupe?: { ttlMs: number; store: DedupeStore }
   private logger: GlyphLogger
+  private warnedUnidentified = false
   private port: number
   private hostname?: string
   private signer: GlyphSigner
@@ -173,11 +300,17 @@ export class GlyphServer {
     logger?: GlyphLogger
     /**
      * Opt-in idempotency: when set, a call that carries a client `callId` is
-     * deduplicated on `glyphName + callId + inputHash` — a retry with the
-     * same id and identical input replays the recorded response instead of
-     * re-executing the handler. The same id with different input is a
-     * different request and executes normally. Default TTL 5 minutes; inject
-     * a shared `store` for multi-replica deployments.
+     * deduplicated on glyph name, `callId`, input as sent and caller — a retry
+     * with the same id and identical input replays the recorded response instead of
+     * re-executing the handler. The same id with different input, or from
+     * another caller, is a different request and executes normally. The caller
+     * is the policy principal's `tenant` and `id`; without an `id`, its
+     * `tenant` and bearer token. A `policy` that yields neither an `id` nor a
+     * token cannot tell callers apart, so their calls are not deduplicated.
+     * Without a `policy`, all callers that send no bearer token count as one:
+     * if a proxy, cookie or API key tells yours apart, return an `id` from a
+     * `policy`. Default TTL 5 minutes; inject a shared `store` for
+     * multi-replica deployments.
      */
     dedupeByClientCallId?: { ttlMs?: number; store?: DedupeStore }
     /**
@@ -224,6 +357,11 @@ export class GlyphServer {
         ttlMs: options.dedupeByClientCallId.ttlMs ?? 5 * 60_000,
         store: options.dedupeByClientCallId.store ?? new MemoryDedupeStore(),
       }
+      if (!this.policy && !this.auth) {
+        this.logger.warn(
+          '[glyph] dedupeByClientCallId treats all callers without a bearer token as one: if yours are told apart in another way, return an `id` from `policy`.',
+        )
+      }
     }
     if (options?.signer) {
       this.signer = options.signer
@@ -246,6 +384,7 @@ export class GlyphServer {
     if (this.glyphs.has(glyph.card.name)) {
       throw new Error(`A glyph named "${glyph.card.name}" is already registered`)
     }
+    assertCardId(glyph.card)
     const signedCard = {
       ...glyph.card,
       publicKey: this.signer.publicKey,
@@ -264,6 +403,7 @@ export class GlyphServer {
     if (this.glyphs.has(glyph.card.name)) {
       throw new Error(`A glyph named "${glyph.card.name}" is already registered`)
     }
+    assertCardId(glyph.card)
     const signedCard = {
       ...glyph.card,
       publicKey: this.signer.publicKey,
@@ -346,6 +486,9 @@ export class GlyphServer {
       if (err instanceof MalformedJsonError) {
         return errorResponse(c, 400, 'MALFORMED_JSON', 'Request body is not valid JSON')
       }
+      if (err instanceof InvalidBodyError) {
+        return errorResponse(c, 400, 'VALIDATION_FAILED', err.message)
+      }
       this.logger.error('[glyph] unhandled error:', err)
       return errorResponse(c, 500, 'INTERNAL_ERROR', 'Internal server error')
     })
@@ -395,12 +538,7 @@ export class GlyphServer {
         return c.json(registry)
       } catch (err) {
         this.logger.error('[glyph] /keys failed:', err)
-        return errorResponse(
-          c,
-          500,
-          'INTERNAL_ERROR',
-          err instanceof Error ? err.message : 'KeyRegistry failed',
-        )
+        return errorResponse(c, 500, 'INTERNAL_ERROR', 'KeyRegistry failed')
       }
     })
 
@@ -422,12 +560,21 @@ export class GlyphServer {
         )
       }
 
+      const cardDepth = body.preferredCardDepth ?? 'standard'
+      if (!CARD_DEPTHS.includes(cardDepth)) {
+        return errorResponse(c, 400, 'VALIDATION_FAILED', 'Invalid preferredCardDepth value', {
+          field: 'preferredCardDepth',
+          expected: CARD_DEPTHS,
+          got: cardDepth,
+        })
+      }
+
       const lexicon = Array.from(this.glyphs.values()).map((g) => toLexiconEntry(g.card))
       const response: HandshakeResponse = {
         protocolVersion: PROTOCOL_VERSION,
         sessionId: randomUUID(),
         lexicon,
-        cardDepth: body.preferredCardDepth ?? 'standard',
+        cardDepth,
         serverVersion: SERVER_VERSION,
       }
       return c.json(response)
@@ -441,15 +588,14 @@ export class GlyphServer {
     app.get('/glyphs/:name', (c) => {
       const name = c.req.param('name')
       const depthRaw = c.req.query('depth')
-      const VALID_DEPTHS = ['minimal', 'standard', 'rich'] as const
-      if (depthRaw !== undefined && !(VALID_DEPTHS as readonly string[]).includes(depthRaw)) {
+      if (depthRaw !== undefined && !(CARD_DEPTHS as readonly string[]).includes(depthRaw)) {
         return errorResponse(c, 400, 'VALIDATION_FAILED', 'Invalid depth value', {
           field: 'depth',
-          expected: VALID_DEPTHS,
+          expected: CARD_DEPTHS,
           got: depthRaw,
         })
       }
-      const depth = (depthRaw as (typeof VALID_DEPTHS)[number] | undefined) ?? 'rich'
+      const depth = (depthRaw as (typeof CARD_DEPTHS)[number] | undefined) ?? 'rich'
       const glyph = this.glyphs.get(name)
       if (!glyph) return errorResponse(c, 404, 'NOT_FOUND', 'Glyph not found')
       return c.json(applyDepth(glyph.card, depth))
@@ -475,7 +621,7 @@ export class GlyphServer {
       const body = await readJson<{ input: unknown }>(c, this.maxBodyBytes)
       const parsed = glyph.inputSchema.safeParse(body.input)
       if (!parsed.success) {
-        return errorResponse(
+        return invalidValue(
           c,
           400,
           'VALIDATION_FAILED',
@@ -483,6 +629,8 @@ export class GlyphServer {
           parsed.error.issues,
         )
       }
+
+      if (parsed.data === undefined) return missingInput(c)
 
       // Same scope gate as /call: refuse to mint a confirmation token for a
       // caller that policy would reject at call time.
@@ -521,7 +669,7 @@ export class GlyphServer {
       const expiresAt = now + CONFIRMATION_TTL_MS
       await this.confirmations.put(confirmationToken, {
         glyphName: name,
-        inputHash: canonicalHash(parsed.data),
+        inputHash: confirmationHash(body.input, parsed.data, callerIdentity(c, callerPrep)),
         expiresAt,
       })
 
@@ -543,12 +691,23 @@ export class GlyphServer {
 
       const body = await readJson<{
         input: unknown
-        callId?: string
-        confirmationToken?: string
-        expectedGlyphId?: string
+        callId?: unknown
+        confirmationToken?: unknown
+        expectedGlyphId?: unknown
       }>(c, this.maxBodyBytes)
-      const clientCallId = body.callId
+      const { callId: clientCallId, confirmationToken } = body
       const callId = randomUUID()
+      if (clientCallId !== undefined && !isValidCallId(clientCallId)) {
+        return errorResponse(
+          c,
+          400,
+          'VALIDATION_FAILED',
+          `callId must be a string of at most ${MAX_CALL_ID_LENGTH} characters, without control or invisible characters`,
+        )
+      }
+      if (confirmationToken !== undefined && typeof confirmationToken !== 'string') {
+        return errorResponse(c, 400, 'VALIDATION_FAILED', 'confirmationToken must be a string')
+      }
 
       // The caller can name the card it approved, so a tool updated since then
       // does not run. Checked before the input, which may follow the old
@@ -572,7 +731,7 @@ export class GlyphServer {
 
       const parsed = glyph.inputSchema.safeParse(body.input)
       if (!parsed.success) {
-        return errorResponse(
+        return invalidValue(
           c,
           400,
           'VALIDATION_FAILED',
@@ -580,6 +739,8 @@ export class GlyphServer {
           parsed.error.issues,
         )
       }
+
+      if (parsed.data === undefined) return missingInput(c)
 
       // RFC-0002 scope gate: a glyph that declares requiredScopes can only
       // be invoked by a caller whose principal carries every listed scope.
@@ -597,24 +758,48 @@ export class GlyphServer {
         )
       }
 
+      // For the receipt. Computed before anything with an effect: it throws for
+      // an input with no canonical form (a BigInt), and then nothing may run.
+      const inputHash = canonicalHash(parsed.data)
+
       // Opt-in idempotency: replay a recorded response for the same
-      // glyph + client callId + input. Placed after the scope gate (a replay
+      // glyph + client callId + input + caller. Placed after the scope gate (a replay
       // must never leak a response policy would deny) and before the
       // confirmation gate (a retry of a confirmed call must not fail on its
       // already-consumed token).
       const dedupe = this.dedupe
+      const identity = callerIdentity(c, caller)
+      // A hash of a JSON object, not joined text: names and callIds may hold
+      // any separator. `raw` for the same reason as in confirmationHash.
+      // A tenant alone does not tell its users apart. Without a policy, callers
+      // that send no token are one caller, as the constructor warns.
+      const identified = !this.policy || 'id' in identity || 'tokenHash' in identity
+      if (dedupe && clientCallId && !identified && !this.warnedUnidentified) {
+        this.warnedUnidentified = true
+        this.logger.warn(
+          '[glyph] dedupeByClientCallId is skipped for callers that `policy` does not identify: return an `id` from it.',
+        )
+      }
       const dedupeKey =
-        dedupe && clientCallId ? `${name}:${clientCallId}:${canonicalHash(parsed.data)}` : undefined
+        dedupe && clientCallId && identified
+          ? canonicalHash({
+              glyph: name,
+              callId: clientCallId,
+              raw: body.input,
+              input: parsed.data,
+              caller: identity,
+            })
+          : undefined
       if (dedupe && dedupeKey) {
         const cached = await dedupe.store.get(dedupeKey)
         if (cached) return c.json(JSON.parse(cached))
       }
 
       // Policy gate: a glyph that declares requiresConfirmation cannot run
-      // without a single-use confirmation token, bound to this exact glyph
-      // and input, obtained from POST /glyphs/:name/prepare.
+      // without a single-use confirmation token, bound to this exact glyph,
+      // input and caller, obtained from POST /glyphs/:name/prepare.
       if (glyph.card.cost.requiresConfirmation) {
-        const token = body.confirmationToken
+        const token = confirmationToken
         // Spec distinguishes "missing token" from "token present but unknown/
         // expired/mismatched" — they are different failure modes for clients
         // and conformance tests to reason about.
@@ -643,7 +828,7 @@ export class GlyphServer {
         const valid =
           Date.now() < pending.expiresAt &&
           pending.glyphName === name &&
-          pending.inputHash === canonicalHash(parsed.data)
+          pending.inputHash === confirmationHash(body.input, parsed.data, identity)
         if (!valid) {
           return errorResponse(
             c,
@@ -662,7 +847,7 @@ export class GlyphServer {
       let result: unknown
       try {
         result = await withTimeout(
-          glyph.handler(parsed.data, { signal: controller.signal }),
+          glyph.handler(parsed.data, { signal: controller.signal, tenant: caller?.tenant }),
           this.callTimeoutMs,
           () => controller.abort(),
         )
@@ -690,7 +875,7 @@ export class GlyphServer {
 
       const checked = glyph.outputSchema.safeParse(result)
       if (!checked.success) {
-        return errorResponse(
+        return invalidValue(
           c,
           502,
           'OUTPUT_VALIDATION_FAILED',
@@ -710,7 +895,7 @@ export class GlyphServer {
         callId,
         glyphId: glyph.card.id,
         glyphName: glyph.card.name,
-        inputHash: canonicalHash(parsed.data),
+        inputHash,
         outputHash: canonicalHash(cleanOutput),
         inspectionHash: canonicalHash(inspection),
         riskTier: glyph.card.cost.riskTier,

@@ -1,5 +1,9 @@
-import { verifyKeyRegistry } from '@glyphp/core'
+import { resolveKey, verifyKeyRegistry, verifyManifest } from '@glyphp/core'
+import type { GlyphCard, UpdateManifest } from '@glyphp/types'
 import type { CheckResult, LevelRunner } from '../types.js'
+
+/** Glyphs whose card and manifest are checked, so a long lexicon stays cheap. */
+const MAX_GLYPHS = 25
 
 /**
  * Governance level — manifest endpoint, key registry endpoint (when present),
@@ -18,6 +22,23 @@ export const governanceLevel: LevelRunner = async (ctx) => {
   //    `rich` form. (Signature only ships at depth=rich; that is intentional —
   //    the verifier asks for `rich` when it needs to verify.)
   const name = ctx.lexiconNames[0]
+  const sample = ctx.lexiconNames.slice(0, MAX_GLYPHS)
+  const total = ctx.lexiconNames.length
+  const scope = total > sample.length ? ` (checked ${sample.length} of ${total} glyphs)` : ''
+
+  const cards = new Map<string, GlyphCard>()
+  const richCard = async (glyph: string): Promise<GlyphCard> => {
+    const cached = cards.get(glyph)
+    if (cached) return cached
+    const { status, json } = await ctx.http(
+      'GET',
+      `/glyphs/${encodeURIComponent(glyph)}?depth=rich`,
+    )
+    if (status !== 200) throw new Error(`expected 200 for the card of '${glyph}', got ${status}`)
+    cards.set(glyph, json)
+    return json
+  }
+
   if (!name) {
     add('governance.card.depthIdentity', 'skipped', 'no glyphs advertised')
   } else {
@@ -43,22 +64,38 @@ export const governanceLevel: LevelRunner = async (ctx) => {
   }
 
   // 2. Manifest endpoint — optional. 404 is acceptable; if 200, it must be
-  //    a valid UpdateManifest.
+  //    a valid UpdateManifest that the server's key signed for this card.
   if (!name) {
     add('governance.manifest', 'skipped', 'no glyphs advertised')
   } else {
     try {
-      const { status, json } = await ctx.http('GET', `/glyphs/${encodeURIComponent(name)}/manifest`)
-      if (status === 404) {
-        add('governance.manifest', 'skipped', 'no manifest published for this glyph')
+      let published = 0
+      let problem: string | undefined
+      for (const glyph of sample) {
+        const { status, json } = await ctx.http(
+          'GET',
+          `/glyphs/${encodeURIComponent(glyph)}/manifest`,
+        )
+        if (status === 404) continue
+        published++
+        const why =
+          status === 200 && ctx.validators.updateManifest(json) === true
+            ? manifestProblem(glyph, json, await richCard(glyph))
+            : `expected 200 + UpdateManifest, got ${status}`
+        if (why) {
+          problem = `'${glyph}': ${why}`
+          break
+        }
+      }
+      if (problem) {
+        add('governance.manifest', 'failed', problem)
+      } else if (published === 0) {
+        add('governance.manifest', 'skipped', `no manifest published${scope}`)
       } else {
-        const ok = status === 200 && ctx.validators.updateManifest(json) === true
         add(
           'governance.manifest',
-          ok ? 'passed' : 'failed',
-          ok
-            ? 'manifest is a valid UpdateManifest'
-            : `expected 200 + UpdateManifest, got ${status}`,
+          'passed',
+          `${published} published manifest(s) signed by the card key and describing their card${scope}`,
         )
       }
     } catch (e) {
@@ -67,20 +104,34 @@ export const governanceLevel: LevelRunner = async (ctx) => {
   }
 
   // 3. Key registry — optional GET /keys (Glyph protocol 1.0).
-  //    When present, the body must list at least the server's active key.
+  //    When present, it must vouch for the keys that sign the cards: a key that
+  //    is not listed can never be rotated or revoked through it (RFC-0001 §3).
   try {
     const { status, json } = await ctx.http('GET', '/keys')
     if (status === 404) {
       add('governance.keyRegistry', 'skipped', 'server does not publish /keys yet')
-    } else {
-      const ok = status === 200 && verifyKeyRegistry(json)
-      const keyCount = Array.isArray(json?.keys) ? json.keys.length : 0
+    } else if (status !== 200 || !verifyKeyRegistry(json)) {
       add(
         'governance.keyRegistry',
-        ok ? 'passed' : 'failed',
-        ok
-          ? `${keyCount} key${keyCount === 1 ? '' : 's'} published and verified`
-          : `expected 200 + verifiable KeyRegistry, got ${status}`,
+        'failed',
+        `expected 200 + verifiable KeyRegistry, got ${status}`,
+      )
+    } else {
+      let problem: string | undefined
+      for (const glyph of sample) {
+        const { publicKey } = await richCard(glyph)
+        const state = publicKey ? resolveKey(json, publicKey).status : 'missing'
+        if (state !== 'active' && state !== 'retired') {
+          problem = `the key that signs '${glyph}' is ${state} in the registry`
+          break
+        }
+      }
+      const keyCount = json.keys.length
+      add(
+        'governance.keyRegistry',
+        problem ? 'failed' : 'passed',
+        problem ??
+          `${keyCount} key${keyCount === 1 ? '' : 's'} published and verified, card keys in good standing${scope}`,
       )
     }
   } catch (e) {
@@ -88,6 +139,25 @@ export const governanceLevel: LevelRunner = async (ctx) => {
   }
 
   return checks
+}
+
+/**
+ * Why a well-shaped manifest cannot be believed, or `undefined`. The signature
+ * alone proves nothing, the key travels inside the manifest, so that key must be
+ * the one that signed the card (update-governance.md §7.2).
+ */
+function manifestProblem(
+  name: string,
+  manifest: UpdateManifest,
+  card: GlyphCard,
+): string | undefined {
+  if (!verifyManifest(manifest)) return 'manifest signature does not verify'
+  if (manifest.toolName !== name) return `manifest is for another tool, not '${name}'`
+  if (manifest.serverPublicKey !== card?.publicKey) {
+    return 'manifest is not signed by the key that signed the card'
+  }
+  if (manifest.newCardId !== card?.id) return 'manifest describes another version of the card'
+  return undefined
 }
 
 function errMsg(e: unknown): string {

@@ -58,3 +58,23 @@ test('registerAsync rejects a duplicate name', async () => {
   await server.registerAsync(makeEcho())
   await assert.rejects(() => server.registerAsync(makeEcho()), /already registered/)
 })
+
+test('register and registerAsync refuse a card whose id is not its own, whatever the signer', async () => {
+  let signed = 0
+  const inner = new Ed25519Signer(generateKeyPair())
+  const trustingSigner: GlyphSigner = {
+    publicKey: inner.publicKey,
+    signGlyph: async () => `signature-${++signed}`,
+    signGlyphSync: () => `signature-${++signed}`,
+    signManifest: (manifest) => inner.signManifest(manifest),
+    signManifestSync: (manifest) => inner.signManifestSync(manifest),
+    signReceipt: (receipt) => inner.signReceipt(receipt),
+  }
+  const server = new GlyphServer({ signer: trustingSigner })
+  const echo = makeEcho()
+  const foreign = { ...echo, card: { ...echo.card, id: 'f'.repeat(64) } }
+  assert.throws(() => server.register(foreign), /does not match its content/)
+  await assert.rejects(() => server.registerAsync(foreign), /does not match its content/)
+  assert.equal(signed, 0)
+  assert.equal((await server.fetch(new Request('http://glyph/glyphs/echo'))).status, 404)
+})

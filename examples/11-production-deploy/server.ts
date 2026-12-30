@@ -1,6 +1,7 @@
 import { appendFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import { registerFixtures } from '@glyphp/conformance'
-import { buildKeyEntry, buildKeyRegistry, StaticKeyRegistry } from '@glyphp/core'
+import { FileKeyRegistry } from '@glyphp/core'
 import { defineGlyph, GlyphServer } from '@glyphp/server'
 import { z } from 'zod'
 
@@ -17,13 +18,19 @@ const keyPair = {
 const authToken = required('GLYPH_AUTH_TOKEN')
 const auditLog = process.env.GLYPH_AUDIT_LOG ?? '/app/audit/receipts.jsonl'
 
-// Build a single-entry KeyRegistry. Run `glyph keys rotate` to evolve it.
-const genesis = buildKeyEntry(keyPair.publicKey, new Date().toISOString())
-const registry = buildKeyRegistry({
-  serverId: process.env.GLYPH_SERVER_ID ?? 'glyph.production',
-  entries: [genesis],
-  activePrivateKey: keyPair.privateKey,
+// The registry that `glyph keys init` wrote and `glyph keys rotate` extends.
+// Clients remember it, so never rebuild it at boot. It holds no secrets: deploy
+// it with the server, and restart after rotating or revoking.
+const keysFile =
+  process.env.GLYPH_KEYS_FILE ?? fileURLToPath(new URL('./keys.json', import.meta.url))
+const keyRegistry = new FileKeyRegistry(keysFile)
+const published = await keyRegistry.registry().catch((err) => {
+  throw new Error(`Cannot load ${keysFile} (create it with glyph keys init): ${err.message}`)
 })
+const active = published.keys.find((k) => k.fingerprint === published.active)
+if (active?.publicKey !== keyPair.publicKey) {
+  throw new Error(`The active key in ${keysFile} is not GLYPH_PUBLIC_KEY.`)
+}
 
 // Your real tool — replace the `defineGlyph` below with your tools.
 const echo = defineGlyph({
@@ -43,12 +50,12 @@ const echo = defineGlyph({
 })
 
 const server = new GlyphServer({
-  port: 3100,
+  port: Number(process.env.PORT ?? 3100),
   keyPair,
   auth: { tokens: [authToken] },
   rateLimit: { windowMs: 60_000, max: 200 },
   callTimeoutMs: 30_000,
-  keyRegistry: new StaticKeyRegistry(registry),
+  keyRegistry,
   onCall: (receipt) => {
     // Append-only audit trail. In production, ship this to your SIEM as well.
     appendFile(auditLog, `${JSON.stringify(receipt)}\n`).catch((err) => {
