@@ -56,8 +56,9 @@ await server.start()
 
 // ---- production-server (stable key + auth + rate limit + key registry) ----
 
-const PRODUCTION_SERVER = `import { GlyphServer, defineGlyph } from '@glyphp/server'
-import { buildKeyEntry, buildKeyRegistry, StaticKeyRegistry } from '@glyphp/core'
+const PRODUCTION_SERVER = `import { fileURLToPath } from 'node:url'
+import { GlyphServer, defineGlyph } from '@glyphp/server'
+import { FileKeyRegistry } from '@glyphp/core'
 import { z } from 'zod'
 
 // Load the stable keypair from secrets at boot — never generate at runtime.
@@ -73,13 +74,17 @@ if (!keyPair.publicKey || !keyPair.privateKey) {
 const authToken = process.env.GLYPH_AUTH_TOKEN
 if (!authToken) throw new Error('GLYPH_AUTH_TOKEN is required.')
 
-// Build a registry from the active key — rotate via \`glyph keys rotate\`.
-const genesis = buildKeyEntry(keyPair.publicKey, new Date().toISOString())
-const registry = buildKeyRegistry({
-  serverId: process.env.GLYPH_SERVER_ID ?? 'my-server',
-  entries: [genesis],
-  activePrivateKey: keyPair.privateKey,
+// The registry that \`glyph keys init\` wrote and \`glyph keys rotate\` extends.
+// Clients remember it, so never rebuild it at boot. It holds no secrets: deploy
+// it with the server, and restart after rotating or revoking.
+const keyRegistry = new FileKeyRegistry(fileURLToPath(new URL('./keys.json', import.meta.url)))
+const published = await keyRegistry.registry().catch((err) => {
+  throw new Error(\`Cannot load keys.json (create it with glyph keys init): \${err.message}\`)
 })
+const active = published.keys.find((k) => k.fingerprint === published.active)
+if (active?.publicKey !== keyPair.publicKey) {
+  throw new Error('The active key in keys.json is not GLYPH_PUBLIC_KEY.')
+}
 
 const echo = defineGlyph({
   name: 'echo',
@@ -102,7 +107,7 @@ const server = new GlyphServer({
   keyPair,
   auth: { tokens: [authToken] },
   rateLimit: { windowMs: 60_000, max: 200 },
-  keyRegistry: new StaticKeyRegistry(registry),
+  keyRegistry,
   strictProduction: true,
   // Persist every call's signed receipt to your audit log here:
   onCall: (receipt) => console.log(JSON.stringify(receipt)),
@@ -366,8 +371,8 @@ const PROFILES: Record<
 
 /** How to obtain the three secrets the server profiles refuse to start without. */
 const KEY_STEPS = [
-  '  glyph keys init --file keys.json   # prints publicKey and privateKey',
-  '  export GLYPH_PUBLIC_KEY=<publicKey> GLYPH_PRIVATE_KEY=<privateKey>',
+  '  glyph keys init --file keys.json --private-key-out glyph.key   # prints publicKey',
+  '  export GLYPH_PUBLIC_KEY=<publicKey> GLYPH_PRIVATE_KEY="$(cat glyph.key)"',
   '  export GLYPH_AUTH_TOKEN=<any long random secret>',
 ]
 
@@ -400,7 +405,7 @@ export async function runInit(
   }
   await writeFile(
     join(dir, '.gitignore'),
-    profile === 'python-client' ? 'venv\n__pycache__\n*.pyc\n' : 'node_modules\n',
+    `${profile === 'python-client' ? 'venv\n__pycache__\n*.pyc' : 'node_modules'}\n.env\n*.key\n`,
   )
   if (cfg.extras) {
     for (const [name, body] of Object.entries(cfg.extras)) {

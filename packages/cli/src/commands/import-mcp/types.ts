@@ -9,6 +9,13 @@ export interface McpServerConfig {
   name: string
   /** Which client config the entry came from, for the import report. */
   source: ClientId | 'manual'
+  /** The config file the entry was read from; unset for a manual target. */
+  configFile?: string
+  /**
+   * The entry came from a file in the current directory, so whoever wrote that
+   * repository chose the command. It runs only with the user's consent.
+   */
+  projectLocal?: boolean
   transport:
     | {
         kind: 'stdio'
@@ -50,6 +57,8 @@ export interface ImportOptions {
    * tools differ from the approved ones. Set after reviewing the differences.
    */
   approveChanges?: boolean
+  /** Run commands from project-local config files without asking. */
+  allowProjectServers?: boolean
 }
 
 export interface ImportedServer {

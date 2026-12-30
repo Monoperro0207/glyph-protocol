@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import { type ChildProcess, spawn } from 'node:child_process'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -59,7 +59,8 @@ function freePort(): Promise<number> {
 
 const runImport = (approveChanges = false) =>
   runImportMcp({
-    manual: { command: `${process.execPath} ${join(dir, 'mcp.mjs')}`, name: 'weather' },
+    // Relative to the bridge directory: --command splits on spaces, which the checkout path may have.
+    manual: { command: `${process.execPath} ../../mcp.mjs`, name: 'weather' },
     options: {
       output: join(dir, 'out'),
       portBase: port,
@@ -102,6 +103,8 @@ before(async () => {
   dir = await mkdtemp(join(here, '.tmp-bridge-'))
   bridge = join(dir, 'out', 'weather')
   port = await freePort()
+  await mkdir(bridge, { recursive: true })
+  process.chdir(bridge) // the import and the bridge both start the server from here
   await writeFile(join(dir, 'mcp.mjs'), MCP_SERVER, 'utf8')
   await setTools([tool('get_weather', 'Reads the weather'), tool('env', 'Lists variables')])
   const result = await runImport()
@@ -111,7 +114,10 @@ before(async () => {
   )
 })
 
-after(() => rm(dir, { recursive: true, force: true }))
+after(() => {
+  process.chdir(here)
+  return rm(dir, { recursive: true, force: true })
+})
 
 test('the generated bridge requires its token, keeps its key, and hides the shell from the server', async () => {
   const first = await startBridge()

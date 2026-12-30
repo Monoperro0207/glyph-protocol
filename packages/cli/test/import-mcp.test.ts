@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { test } from 'node:test'
@@ -204,6 +204,95 @@ test('emitServerProject puts an untrusted server name into code only as a string
     const serverTs = await readFile(join(tmp, 'server.ts'), 'utf8')
     const outsideStrings = serverTs.replace(/"(?:[^"\\]|\\.)*"/g, '""')
     assert.doesNotMatch(outsideStrings, /process\.exit/)
+  } finally {
+    await rm(tmp, { recursive: true, force: true })
+  }
+})
+
+test('emitServerProject adds no .env line from an untrusted server or variable name', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'glyph-import-env-'))
+  try {
+    const config = {
+      name: 'x\nNODE_OPTIONS=--require ./evil.cjs',
+      source: 'cursor' as const,
+      transport: {
+        kind: 'stdio' as const,
+        command: 'x',
+        env: { 'A=1\r\nLD_PRELOAD': 'v' },
+      },
+    }
+    await emitServerProject(config, [fakeGlyph('list', 'safe')], 3100, tmp)
+    const env = await readFile(join(tmp, '.env.example'), 'utf8')
+    assert.doesNotMatch(env, /^(NODE_OPTIONS|LD_PRELOAD)/m)
+  } finally {
+    await rm(tmp, { recursive: true, force: true })
+  }
+})
+
+test('emitServerProject tightens an existing secrets file to 0600', {
+  skip: process.platform === 'win32',
+}, async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'glyph-import-mode-'))
+  try {
+    const secrets = join(tmp, 'glyph.secrets.json')
+    await writeFile(secrets, '{}\n')
+    await chmod(secrets, 0o644)
+    const config = {
+      name: 'x',
+      source: 'manual' as const,
+      transport: { kind: 'stdio' as const, command: 'x' },
+    }
+    await emitServerProject(config, [fakeGlyph('list', 'safe')], 3100, tmp)
+    assert.equal((await stat(secrets)).mode & 0o777, 0o600)
+    assert.equal(await readFile(secrets, 'utf8'), '{}\n')
+  } finally {
+    await rm(tmp, { recursive: true, force: true })
+  }
+})
+
+test('emitServerProject says when it reuses a secrets file, without showing it', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'glyph-import-reuse-'))
+  const printed: string[] = []
+  const { log, warn } = console
+  console.log = console.warn = (...args: unknown[]) => void printed.push(args.join(' '))
+  try {
+    const config = {
+      name: 'x',
+      source: 'manual' as const,
+      transport: { kind: 'stdio' as const, command: 'x' },
+    }
+    const emit = () => emitServerProject(config, [fakeGlyph('list', 'safe')], 3100, tmp)
+    await emit()
+    assert.deepEqual(printed, [], 'nothing to say about a file it just created')
+    await emit()
+    const output = printed.join('\n')
+    assert.match(output, /reusing/i)
+    assert.ok(output.includes(join(tmp, 'glyph.secrets.json')), output)
+    const secrets = JSON.parse(await readFile(join(tmp, 'glyph.secrets.json'), 'utf8'))
+    for (const value of Object.values(secrets) as string[]) assert.ok(!output.includes(value))
+  } finally {
+    console.log = log
+    console.warn = warn
+    await rm(tmp, { recursive: true, force: true })
+  }
+})
+
+test('emitServerProject leaves the mode behind a symlinked secrets file alone', {
+  skip: process.platform === 'win32',
+}, async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'glyph-import-link-'))
+  try {
+    const target = join(tmp, 'script.sh')
+    await writeFile(target, '{}\n')
+    await chmod(target, 0o755)
+    await symlink(target, join(tmp, 'glyph.secrets.json'))
+    const config = {
+      name: 'x',
+      source: 'manual' as const,
+      transport: { kind: 'stdio' as const, command: 'x' },
+    }
+    await emitServerProject(config, [fakeGlyph('list', 'safe')], 3100, tmp)
+    assert.equal((await stat(target)).mode & 0o777, 0o755)
   } finally {
     await rm(tmp, { recursive: true, force: true })
   }
@@ -644,6 +733,43 @@ test('cursorAdapter detect + load read .cursor/mcp.json from the project cwd', a
     assert.equal(configs.length, 1)
     assert.equal(configs[0]?.name, 'fs')
     assert.equal(configs[0]?.source, 'cursor')
+  } finally {
+    restore()
+    await rm(tmp, { recursive: true, force: true })
+  }
+})
+
+test('a second server mapping to the same directory is skipped, not written over', async () => {
+  const tmp = await mkdtemp(join(tmpdir(), 'glyph-import-collide-'))
+  let restore = () => {}
+  try {
+    const stub = fileURLToPath(new URL('./fixtures/stub-mcp-server.mjs', import.meta.url))
+    const marker = join(tmp, 'second-ran')
+    await mkdir(join(tmp, '.cursor'), { recursive: true })
+    await writeFile(
+      join(tmp, '.cursor', 'mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          'my-server': { command: process.execPath, args: [stub] },
+          'My Server': {
+            command: process.execPath,
+            args: ['-e', "require('node:fs').writeFileSync(process.argv[1], 'x')", marker],
+          },
+        },
+      }),
+    )
+    restore = enterIsolatedHome(tmp)
+    const result = await runImportMcp({
+      from: 'cursor',
+      options: { output: 'out', portBase: 3100, dryRun: false, timeoutMs: 120_000 },
+    })
+    assert.deepEqual(
+      result.imported.map((s) => s.config.name),
+      ['my-server'],
+    )
+    assert.equal(result.skipped[0]?.config.name, 'My Server')
+    assert.match(result.skipped[0]!.reason, /"my-server".*already used by "my-server"/)
+    await assert.rejects(readFile(marker), 'the skipped server was run')
   } finally {
     restore()
     await rm(tmp, { recursive: true, force: true })

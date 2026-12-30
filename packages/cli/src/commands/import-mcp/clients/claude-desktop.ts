@@ -46,8 +46,9 @@ export const claudeDesktopAdapter: ClientAdapter = {
     }
   },
   async load(): Promise<McpServerConfig[]> {
-    const raw = await readFile(claudeDesktopConfigPath(), 'utf8')
-    return parseClaudeDesktopJson(raw, 'claude-desktop')
+    const configFile = claudeDesktopConfigPath()
+    const raw = await readFile(configFile, 'utf8')
+    return parseClaudeDesktopJson(raw, 'claude-desktop').map((s) => ({ ...s, configFile }))
   },
 }
 

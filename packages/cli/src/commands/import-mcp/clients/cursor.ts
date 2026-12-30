@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { isSameFile } from '../../../same-file.js'
 import type { ClientAdapter, McpServerConfig } from '../types.js'
 import { parseClaudeDesktopJson } from './claude-desktop.js'
 
@@ -37,14 +38,17 @@ export const cursorAdapter: ClientAdapter = {
     const globalRaw = await tryRead(globalPath())
     if (globalRaw) {
       for (const s of parseClaudeDesktopJson(globalRaw, 'cursor')) {
-        merged.set(s.name, s)
+        merged.set(s.name, { ...s, configFile: globalPath() })
       }
     }
-    const projectRaw = await tryRead(projectPath())
+    // Run from HOME, both paths are the user's own file.
+    const projectRaw = (await isSameFile(projectPath(), globalPath()))
+      ? null
+      : await tryRead(projectPath())
     if (projectRaw) {
       for (const s of parseClaudeDesktopJson(projectRaw, 'cursor')) {
         // Per-project shadows global.
-        merged.set(s.name, s)
+        merged.set(s.name, { ...s, configFile: projectPath(), projectLocal: true })
       }
     }
     return [...merged.values()]

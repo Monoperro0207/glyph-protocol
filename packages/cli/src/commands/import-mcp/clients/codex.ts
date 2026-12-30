@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import toml from '@iarna/toml'
+import { isSameFile } from '../../../same-file.js'
 import type { ClientAdapter, McpServerConfig } from '../types.js'
 
 /**
@@ -38,11 +39,18 @@ export const codexAdapter: ClientAdapter = {
     const merged = new Map<string, McpServerConfig>()
     const globalRaw = await tryRead(globalPath())
     if (globalRaw) {
-      for (const s of parseCodexToml(globalRaw)) merged.set(s.name, s)
+      for (const s of parseCodexToml(globalRaw)) {
+        merged.set(s.name, { ...s, configFile: globalPath() })
+      }
     }
-    const projectRaw = await tryRead(projectPath())
+    // Run from HOME, both paths are the user's own file.
+    const projectRaw = (await isSameFile(projectPath(), globalPath()))
+      ? null
+      : await tryRead(projectPath())
     if (projectRaw) {
-      for (const s of parseCodexToml(projectRaw)) merged.set(s.name, s)
+      for (const s of parseCodexToml(projectRaw)) {
+        merged.set(s.name, { ...s, configFile: projectPath(), projectLocal: true })
+      }
     }
     return [...merged.values()]
   },
