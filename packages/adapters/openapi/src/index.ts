@@ -155,6 +155,13 @@ export function glyphsFromOpenApi(
   const glyphs: GlyphDefinition<any, any>[] = []
 
   for (const [path, item] of Object.entries(doc.paths ?? {})) {
+    // `x-` members of the Paths Object are specification extensions, not paths.
+    if (path.startsWith('x-')) continue
+    // The path is appended to baseUrl as text, so without a leading "/" it
+    // would extend the host name (`https://api.test` + `.evil.test`).
+    if (!path.startsWith('/')) {
+      throw new Error(`OpenAPI adapter: path "${path}" must start with "/"`)
+    }
     for (const method of HTTP_METHODS) {
       const op = item[method]
       if (!op) continue
@@ -434,7 +441,7 @@ function buildHandler(
   op: Operation,
   baseUrl: string,
   security: SecurityContext,
-): (input: Record<string, unknown>) => Promise<unknown> {
+): GlyphDefinition<Record<string, unknown>, unknown>['handler'] {
   const params = op.parameters ?? []
   const effectiveSecurity = op.security ?? security.documentSecurity
 
@@ -447,11 +454,11 @@ function buildHandler(
     }
   }
 
-  return async (input: Record<string, unknown>): Promise<unknown> => {
-    let url = baseUrl.replace(/\/$/, '') + path
+  return async (input, ctx) => {
+    let resolvedPath = path
     const query = new URLSearchParams()
     const headers: Record<string, string> = {}
-    const cookies: string[] = []
+    const cookies = new Map<string, string>()
 
     for (const param of params) {
       // Own members only: `input['__proto__']` on an object without that member
@@ -460,7 +467,9 @@ function buildHandler(
       if (value === undefined) continue
       switch (param.in) {
         case 'path':
-          url = url.replace(`{${param.name}}`, encodeURIComponent(String(value)))
+          resolvedPath = resolvedPath.replace(`{${param.name}}`, () =>
+            encodeURIComponent(String(value)),
+          )
           break
         case 'query':
           appendQuery(query, param, value)
@@ -469,21 +478,40 @@ function buildHandler(
           setOwn(headers, param.name, String(value))
           break
         case 'cookie':
-          cookies.push(`${param.name}=${encodeURIComponent(String(value))}`)
+          // The name is written as is, so a separator in it would add cookies.
+          if (/[\s;,=]/.test(param.name)) {
+            throw new Error(`OpenAPI adapter: invalid cookie parameter name "${param.name}"`)
+          }
+          cookies.set(param.name, encodeURIComponent(String(value)))
           break
       }
     }
 
-    applySecurity(effectiveSecurity, security, headers, query, cookies)
+    const credentials = applySecurity(effectiveSecurity, security, headers, query, cookies)
 
+    let url = baseUrl.replace(/\/$/, '') + resolvedPath
     const qs = query.toString()
     if (qs) url += `?${qs}`
-    if (cookies.length > 0) headers.Cookie = cookies.join('; ')
+    if (cookies.size > 0) {
+      headers.Cookie = [...cookies].map(([name, value]) => `${name}=${value}`).join('; ')
+    }
+    assertWithinBaseUrl(url, baseUrl, resolvedPath)
+    assertQueryCredentials(url, credentials.query)
 
-    const init: { method: string; headers: Record<string, string>; body?: string } = {
+    const init: {
+      method: string
+      headers: Record<string, string>
+      body?: string
+      redirect?: 'error'
+      signal?: AbortSignal
+    } = {
       method: method.toUpperCase(),
       headers,
+      signal: ctx?.signal,
     }
+    // fetch keeps custom headers on a cross-origin redirect, so a request that
+    // carries an operator credential follows none.
+    if (credentials.applied) init.redirect = 'error'
     if (op.requestBody && input.body !== undefined) {
       init.headers['Content-Type'] = 'application/json'
       init.body = JSON.stringify(input.body)
@@ -514,13 +542,74 @@ function appendQuery(query: URLSearchParams, param: Parameter, value: unknown): 
   query.append(param.name, String(value))
 }
 
+/**
+ * Throws unless the assembled URL is still the operator's: same http(s) origin
+ * and user info as `baseUrl`, under its path prefix, with no dot segment that
+ * the URL parser would resolve away. Error messages leave out the query.
+ */
+function assertWithinBaseUrl(url: string, baseUrl: string, path: string): void {
+  const pathname = path.split(/[?#]/)[0]
+  const segments = pathname.split(/[/\\]/)
+  if (segments.some((segment) => /^(\.|%2e){1,2}$/i.test(segment))) {
+    throw new Error(`OpenAPI adapter: request path "${pathname}" has a "." or ".." segment`)
+  }
+  const base = new URL(baseUrl)
+  const target = new URL(url)
+  if (base.protocol !== 'http:' && base.protocol !== 'https:') {
+    throw new Error(`OpenAPI adapter: baseUrl must be http or https, got "${base.protocol}"`)
+  }
+  if (
+    target.origin !== base.origin ||
+    target.username !== base.username ||
+    target.password !== base.password ||
+    !target.pathname.startsWith(`${base.pathname.replace(/\/$/, '')}/`)
+  ) {
+    throw new Error(`OpenAPI adapter: request path "${pathname}" leaves the baseUrl`)
+  }
+}
+
+/**
+ * A path from the document can carry its own query string or fragment, which
+ * would duplicate a query credential or cut it off the request.
+ */
+function assertQueryCredentials(url: string, credentials: Map<string, string>): void {
+  const sent = [...new URL(url).searchParams]
+  for (const [name, value] of credentials) {
+    const matches = sent.filter(([key]) => key.toLowerCase() === name)
+    if (matches.length !== 1 || matches[0][1] !== value) {
+      throw new Error(`OpenAPI adapter: the path interferes with the query credential "${name}"`)
+    }
+  }
+}
+
+/** Removes every member whose name equals `name`, ignoring case. */
+function deleteIgnoringCase(keys: Iterable<string>, name: string, remove: (key: string) => void) {
+  const lower = name.toLowerCase()
+  for (const key of [...keys]) {
+    if (key.toLowerCase() === lower) remove(key)
+  }
+}
+
+/**
+ * Writes the operator's credentials, replacing anything the document or the
+ * input put under the same name. Returns whether any was applied, and the
+ * query ones by lower-cased name.
+ */
 function applySecurity(
   requirements: Array<Record<string, string[]>>,
   ctx: SecurityContext,
   headers: Record<string, string>,
   query: URLSearchParams,
-  cookies: string[],
-): void {
+  cookies: Map<string, string>,
+): { applied: boolean; query: Map<string, string> } {
+  const result = { applied: false, query: new Map<string, string>() }
+  const setHeader = (name: string, value: string): void => {
+    deleteIgnoringCase(Object.keys(headers), name, (key) => delete headers[key])
+    setOwn(headers, name, value)
+    // A Cookie header set by a scheme must not be overwritten by document cookies.
+    if (name.toLowerCase() === 'cookie') cookies.clear()
+    result.applied = true
+  }
   for (const requirement of requirements) {
     for (const schemeName of Object.keys(requirement)) {
       const scheme = ctx.securitySchemes[schemeName]
@@ -528,7 +617,7 @@ function applySecurity(
       if (!scheme || !credential) continue
       if (scheme.type === 'http' && scheme.scheme === 'bearer') {
         if (credential.type === 'bearer') {
-          headers.Authorization = `Bearer ${credential.token}`
+          setHeader('Authorization', `Bearer ${credential.token}`)
         }
         continue
       }
@@ -537,23 +626,32 @@ function applySecurity(
           const enc = Buffer.from(`${credential.username}:${credential.password}`).toString(
             'base64',
           )
-          headers.Authorization = `Basic ${enc}`
+          setHeader('Authorization', `Basic ${enc}`)
         }
         continue
       }
       if (scheme.type === 'apiKey' && scheme.name) {
         const value = credential.type === 'apiKey' ? credential.value : undefined
         if (!value) continue
-        if (scheme.in === 'header') setOwn(headers, scheme.name, value)
-        else if (scheme.in === 'query') query.set(scheme.name, value)
-        else if (scheme.in === 'cookie') {
-          cookies.push(`${scheme.name}=${encodeURIComponent(value)}`)
+        if (scheme.in === 'header') setHeader(scheme.name, value)
+        else if (scheme.in === 'query') {
+          deleteIgnoringCase(query.keys(), scheme.name, (key) => query.delete(key))
+          query.set(scheme.name, value)
+          result.query.set(scheme.name.toLowerCase(), value)
+          result.applied = true
+        } else if (scheme.in === 'cookie') {
+          deleteIgnoringCase(cookies.keys(), scheme.name, (key) => cookies.delete(key))
+          // A document `Cookie` header parameter would be merged with ours.
+          deleteIgnoringCase(Object.keys(headers), 'cookie', (key) => delete headers[key])
+          cookies.set(scheme.name, encodeURIComponent(value))
+          result.applied = true
         }
       }
       // oauth2 / openIdConnect: out of scope for v1; the operator can pass a
       // bearer token via an `http`/`bearer` scheme alias if they need to.
     }
   }
+  return result
 }
 
 async function parseResponse(res: Response): Promise<unknown> {

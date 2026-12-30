@@ -33,4 +33,6 @@ Each generated glyph:
   parameters are substituted, query parameters appended, and the `body` input
   field sent as a JSON request body
 
-Header and cookie parameters are not mapped in this version.
+Header and cookie parameters are mapped too. Credentials you pass in `security`
+replace any document parameter of the same name, are only sent to the `baseUrl`
+origin, and are never forwarded on a redirect (the call fails instead).
