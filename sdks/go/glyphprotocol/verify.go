@@ -3,7 +3,12 @@ package glyphprotocol
 import (
 	"crypto/ed25519"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"reflect"
+	"regexp"
+	"strings"
+	"time"
 )
 
 // Verify a card's content hash and ed25519 signature. Returns (ok, error)
@@ -57,36 +62,71 @@ func VerifyManifest(manifest map[string]any) (bool, error) {
 }
 
 // VerifyKeyRegistry verifies a registry's chain-of-trust and outer signature.
+//
+// Every fingerprint must match its lower-case publicKey and be unique. Exactly
+// one entry, the genesis, has no signedBy; every other entry must be signed by
+// its signedBy entry and chain back to the genesis. The active key must not be
+// revoked and must have signed the registry.
+//
+// Returns (ok, error) as VerifyGlyph does: malformed input is never ok, and the
+// error is non-nil only for malformed input.
+//
+// Without a pinned genesis (see VerifyKeyRegistryWithGenesis), whoever serves
+// the registry chooses the key the chain starts from.
 func VerifyKeyRegistry(registry map[string]any) (bool, error) {
 	if v, _ := registry["registryVersion"].(string); v != "1.0" {
 		return false, nil
 	}
-	rawKeys, _ := registry["keys"].([]any)
-	if len(rawKeys) == 0 {
+	if _, ok := registry["serverId"].(string); !ok {
 		return false, nil
 	}
+	if _, ok := registry["issuedAt"].(string); !ok {
+		return false, nil
+	}
+	if _, ok := registry["ttlSeconds"].(json.Number); !ok {
+		kind := reflect.ValueOf(registry["ttlSeconds"]).Kind()
+		if kind < reflect.Int || kind > reflect.Float64 {
+			return false, nil
+		}
+	}
+	rawKeys, _ := registry["keys"].([]any)
+	entries := make([]map[string]any, 0, len(rawKeys))
 	byFp := map[string]map[string]any{}
+	var roots []string
 	for _, raw := range rawKeys {
 		entry, _ := raw.(map[string]any)
-		pub, _ := entry["publicKey"].(string)
+		pub, isString := entry["publicKey"].(string)
+		// One spelling per key: another case would be a second fingerprint for it.
+		if !isString || pub != strings.ToLower(pub) {
+			return false, nil
+		}
+		if _, ok := entry["validFrom"].(string); !ok {
+			return false, nil
+		}
 		fp, _ := entry["fingerprint"].(string)
-		if FingerprintKey(pub) != fp {
+		if FingerprintKey(pub) != fp || byFp[fp] != nil {
 			return false, nil
 		}
 		byFp[fp] = entry
+		entries = append(entries, entry)
+		if entry["signedBy"] == nil {
+			roots = append(roots, fp)
+		}
 	}
-	for _, raw := range rawKeys {
-		entry, _ := raw.(map[string]any)
-		signedBy, _ := entry["signedBy"].(string)
-		if signedBy == "" {
+	if len(roots) != 1 {
+		return false, nil
+	}
+	for _, entry := range entries {
+		if entry["signedBy"] == nil {
 			continue
+		}
+		signedBy, _ := entry["signedBy"].(string)
+		parent, ok := byFp[signedBy]
+		if !ok {
+			return false, nil
 		}
 		sig, _ := entry["signature"].(string)
 		if sig == "" {
-			return false, nil
-		}
-		parent, ok := byFp[signedBy]
-		if !ok {
 			return false, nil
 		}
 		payload, err := CanonicalHash(map[string]any{
@@ -106,12 +146,22 @@ func VerifyKeyRegistry(registry map[string]any) (bool, error) {
 			return false, nil
 		}
 	}
-	activeFp, _ := registry["active"].(string)
-	active, ok := byFp[activeFp]
-	if !ok {
+	// Walk the chain down from the genesis. Self-signed entries and cycles are
+	// never reached.
+	reached := roots
+	for i := 0; i < len(reached); i++ {
+		for _, entry := range entries {
+			if entry["signedBy"] == reached[i] {
+				reached = append(reached, entry["fingerprint"].(string))
+			}
+		}
+	}
+	if len(reached) != len(entries) {
 		return false, nil
 	}
-	if _, revoked := active["revokedAt"]; revoked {
+	activeFp, _ := registry["active"].(string)
+	active, ok := byFp[activeFp]
+	if !ok || active["revokedAt"] != nil {
 		return false, nil
 	}
 	payload, err := CanonicalHash(map[string]any{
@@ -129,16 +179,42 @@ func VerifyKeyRegistry(registry map[string]any) (bool, error) {
 	return verifyEd25519(active["publicKey"].(string), []byte(payload), outerSig)
 }
 
-// ResolveResult mirrors @glyphp/core.ResolveResult.
-type ResolveResult struct {
-	Status string         // "active" | "retired" | "revoked" | "unknown"
-	Entry  map[string]any // nil when Status == "unknown"
-	Reason string         // populated when Status == "revoked"
+// VerifyKeyRegistryWithGenesis is VerifyKeyRegistry that also requires the
+// genesis entry to have the given fingerprint, obtained out of band. An empty
+// fingerprint never matches.
+func VerifyKeyRegistryWithGenesis(registry map[string]any, genesisFingerprint string) (bool, error) {
+	if ok, err := VerifyKeyRegistry(registry); !ok {
+		return false, err
+	}
+	for _, raw := range registry["keys"].([]any) {
+		entry := raw.(map[string]any)
+		if entry["signedBy"] == nil {
+			return entry["fingerprint"] == genesisFingerprint, nil
+		}
+	}
+	return false, nil
 }
 
-// ResolveKey returns the registry's status for a given hex public key.
+// ResolveResult mirrors @glyphp/core.ResolveResult.
+type ResolveResult struct {
+	// "active" | "retired" | "revoked" | "expired" | "not-yet-valid" | "unknown"
+	Status string
+	Entry  map[string]any // nil when Status == "unknown"
+	Reason string         // revocationReason, when Status == "revoked"
+}
+
+// ResolveKey returns the registry's status for a given hex public key now.
+// See ResolveKeyAt.
 func ResolveKey(registry map[string]any, publicKeyHex string) ResolveResult {
-	target := FingerprintKey(publicKeyHex)
+	return ResolveKeyAt(registry, publicKeyHex, time.Now())
+}
+
+// ResolveKeyAt returns the registry's status for a given hex public key at the
+// given time. It fails closed: any revokedAt means "revoked" whatever the time
+// is, and an unreadable timestamp never yields "active" or "retired". It does
+// not verify the registry; call VerifyKeyRegistry first.
+func ResolveKeyAt(registry map[string]any, publicKeyHex string, at time.Time) ResolveResult {
+	target := FingerprintKey(strings.ToLower(publicKeyHex))
 	rawKeys, _ := registry["keys"].([]any)
 	for _, raw := range rawKeys {
 		entry, _ := raw.(map[string]any)
@@ -146,14 +222,20 @@ func ResolveKey(registry map[string]any, publicKeyHex string) ResolveResult {
 		if fp != target {
 			continue
 		}
-		if revoked, _ := entry["revokedAt"].(string); revoked != "" {
+		if entry["revokedAt"] != nil {
 			reason, _ := entry["revocationReason"].(string)
 			return ResolveResult{Status: "revoked", Entry: entry, Reason: reason}
 		}
-		if validUntil, _ := entry["validUntil"].(string); validUntil != "" {
-			return ResolveResult{Status: "retired", Entry: entry}
+		if validFrom, ok := parseTimestamp(entry["validFrom"]); !ok || at.Before(validFrom) {
+			return ResolveResult{Status: "not-yet-valid", Entry: entry}
 		}
-		return ResolveResult{Status: "active", Entry: entry}
+		if entry["validUntil"] == nil {
+			return ResolveResult{Status: "active", Entry: entry}
+		}
+		if validUntil, ok := parseTimestamp(entry["validUntil"]); !ok || !at.Before(validUntil) {
+			return ResolveResult{Status: "expired", Entry: entry}
+		}
+		return ResolveResult{Status: "retired", Entry: entry}
 	}
 	return ResolveResult{Status: "unknown"}
 }
@@ -173,6 +255,19 @@ func computeGlyphID(card map[string]any) (string, error) {
 		}
 	}
 	return CanonicalHash(picked)
+}
+
+// time.Parse alone is too lenient, for example about one-digit hours.
+var rfc3339 = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$`)
+
+// parseTimestamp reads an RFC 3339 timestamp; ok is false if unreadable.
+func parseTimestamp(value any) (time.Time, bool) {
+	text, _ := value.(string)
+	if !rfc3339.MatchString(text) {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339, text)
+	return parsed, err == nil
 }
 
 func copyWithout(m map[string]any, key string) map[string]any {
