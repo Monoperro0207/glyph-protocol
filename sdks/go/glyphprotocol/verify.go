@@ -195,6 +195,49 @@ func VerifyKeyRegistryWithGenesis(registry map[string]any, genesisFingerprint st
 	return false, nil
 }
 
+// VerifyKeyRegistryUpdate verifies that next extends previous, a registry
+// accepted earlier.
+//
+// Both must verify and start from the same genesis. Every entry of previous
+// must be in next with the same signed fields, and still revoked if it was.
+// Only the genesis may change its validFrom: no parent key signs it, and a
+// server may rebuild that entry on every start. New entries and new revocations
+// are allowed. A client that keeps the last registry it accepted can so refuse
+// an older one, or a fork, that hides a revocation it has already seen.
+//
+// Returns (ok, error) as VerifyKeyRegistry does.
+func VerifyKeyRegistryUpdate(previous, next map[string]any) (bool, error) {
+	for _, registry := range []map[string]any{previous, next} {
+		if ok, err := VerifyKeyRegistry(registry); !ok {
+			return false, err
+		}
+	}
+	byKey := map[string]map[string]any{}
+	for _, raw := range next["keys"].([]any) {
+		entry := raw.(map[string]any)
+		byKey[strings.ToLower(entry["publicKey"].(string))] = entry
+	}
+	for _, raw := range previous["keys"].([]any) {
+		entry := raw.(map[string]any)
+		// A nil map, when the entry is gone, differs in every field.
+		kept := byKey[strings.ToLower(entry["publicKey"].(string))]
+		// The fields the parent key signs. Only the genesis has no signedBy, so
+		// comparing it also keeps the genesis the same.
+		for _, field := range []string{"fingerprint", "publicKey", "signedBy"} {
+			if kept[field] != entry[field] {
+				return false, nil
+			}
+		}
+		if entry["signedBy"] != nil && kept["validFrom"] != entry["validFrom"] {
+			return false, nil
+		}
+		if entry["revokedAt"] != nil && kept["revokedAt"] == nil {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // ResolveResult mirrors @glyphp/core.ResolveResult.
 type ResolveResult struct {
 	// "active" | "retired" | "revoked" | "expired" | "not-yet-valid" | "unknown"
