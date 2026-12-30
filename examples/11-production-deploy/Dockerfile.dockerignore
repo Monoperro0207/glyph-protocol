@@ -1,0 +1,18 @@
+# The build context is the repository root, so send only what the image needs.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!packages
+!examples/11-production-deploy
+
+# Never in the image, wherever they are: secrets come from the environment and
+# keys.json is mounted by docker-compose.yml.
+**/.git
+**/.env*
+**/*.key
+**/keys.json
+**/audit
+**/node_modules
+**/dist
+**/test

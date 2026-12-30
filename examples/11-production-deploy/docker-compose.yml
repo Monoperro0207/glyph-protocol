@@ -1,11 +1,15 @@
 services:
   glyph:
-    build: .
+    build:
+      context: ../.. # repo root: the lockfile and the workspace packages live there
+      dockerfile: examples/11-production-deploy/Dockerfile
     environment:
       GLYPH_PUBLIC_KEY: ${GLYPH_PUBLIC_KEY}
       GLYPH_PRIVATE_KEY: ${GLYPH_PRIVATE_KEY}
       GLYPH_AUTH_TOKEN: ${GLYPH_AUTH_TOKEN}
       GLYPH_AUDIT_LOG: /app/audit/receipts.jsonl
+    ports:
+      - "127.0.0.1:3100:3100" # this machine only; public traffic goes through edge
     volumes:
       - ./audit:/app/audit
       # The key registry, written by `glyph keys`. No secrets in it.

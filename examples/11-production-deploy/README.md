@@ -21,7 +21,8 @@ cross-language test) see [`examples/05-hermes-integration`](../05-hermes-integra
 
 ```
 server.ts             # the Glyph server with production hardening
-Dockerfile            # builds the server image
+Dockerfile            # builds the server image, from the repository root
+Dockerfile.dockerignore  # keeps .git, .env files and keys out of the build
 docker-compose.yml    # server + Caddy edge with TLS
 Caddyfile             # reverse-proxy config
 .env.example          # required environment variables
@@ -38,7 +39,9 @@ cp .env.example .env
 
 docker compose up --build
 
-# In another shell, verify it:
+# In another shell, with GLYPH_AUTH_TOKEN set to the same value, verify it.
+# Port 3100 is published on this machine only; Caddy serves 80 and 443.
+curl http://localhost:3100/health
 pnpm exec tsx ../../packages/conformance/src/cli.ts http://localhost:3100 \
   --level production \
   --fixture-echo conformance-echo \
@@ -48,6 +51,18 @@ pnpm exec tsx ../../packages/conformance/src/cli.ts http://localhost:3100 \
   --auth-token "$GLYPH_AUTH_TOKEN" \
   --output report.json --markdown report.md
 ```
+
+The image installs the workspace packages (`workspace:*`) from the repository's
+lockfile, so its build context is the repository root. To build it without
+compose, run this from there:
+
+```bash
+docker build -f examples/11-production-deploy/Dockerfile -t glyph-production .
+```
+
+To use this template outside the repository, replace the `workspace:*` versions
+in `package.json` with published ones, commit your own lockfile, and adapt the
+paths in `Dockerfile`, `Dockerfile.dockerignore` and `docker-compose.yml`.
 
 ## Keys
 
