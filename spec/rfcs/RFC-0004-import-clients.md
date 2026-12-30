@@ -64,6 +64,16 @@ timeout) **never abort the run**. The failing entry is added to the
 matches the design assumption that real users have ten MCPs with one
 broken at a time — the import should keep moving.
 
+## Consent
+
+A server entry is a command to run. Entries from a config inside the current
+project may have been written by whoever published the repository, so the CLI
+MUST show each command and get a confirmation before it runs one. Without a
+terminal it skips them, unless the operator passes `--allow-project-servers`.
+
+A server from the user's own config MUST NOT resolve its program from the
+current directory, either at import time or in the generated bridge.
+
 ## What is intentionally not auto-discovered
 
 Tools that do not live in one of the above client configs cannot be

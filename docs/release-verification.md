@@ -17,6 +17,11 @@ Glyph releases use npm trusted publishing plus GitHub Release artifacts from
    cosign assets should be treated as reduced provenance, not proof of
    tampering.
 
+The SBOM is generated in a job with a read-only token, because the generator is
+third-party code. The jobs that hold the signing identity check nothing out:
+they sign the tarball they fetch from npm and upload the SBOM as they received
+it. Bundles made by a backfill carry the `attestations-backfill.yml` identity. The cosign signature covers the tarball, not the SBOM.
+
 ## Verifying npm provenance
 
 ```bash
@@ -33,10 +38,11 @@ when trusted publishing metadata is present.
 PACKAGE="@glyphp/core"
 VERSION="<version>"
 TAG="${PACKAGE}@${VERSION}"
-PKG=$(node -p "require('path').basename(process.env.PACKAGE).replace('@','')")
+PKG=$(echo "$PACKAGE" | tr -d '@' | tr '/' '-')   # glyphp-core
 
-gh release download "$TAG" \
-  --pattern "${PKG}-${VERSION}.tgz" \
+# The bundle signs the tarball npm serves, which is not a release asset.
+npm pack "${PACKAGE}@${VERSION}" --ignore-scripts
+gh release download "$TAG" --repo Monoperro0207/glyph-protocol \
   --pattern "${PKG}-${VERSION}.cosign.bundle"
 
 cosign verify-blob \
@@ -51,7 +57,8 @@ A successful verification prints `Verified OK` and exits zero.
 ## Inspecting the SBOM
 
 ```bash
-gh release download "$TAG" --pattern "${PKG}-${VERSION}.cdx.sbom.json"
+gh release download "$TAG" --repo Monoperro0207/glyph-protocol \
+  --pattern "${PKG}-${VERSION}.cdx.sbom.json"
 jq '.metadata.component' "${PKG}-${VERSION}.cdx.sbom.json"
 jq '.components | length' "${PKG}-${VERSION}.cdx.sbom.json"
 ```

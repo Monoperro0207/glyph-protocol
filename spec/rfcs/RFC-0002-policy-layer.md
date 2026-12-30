@@ -93,7 +93,7 @@ which is already on the public card) under `details.missing`.
   Whatever issues the caller principal (a JWT issuer, an upstream gateway,
   an OAuth scope claim) defines how those strings map to roles.
 - **Tenant isolation enforcement.** `tenant` is propagated to the handler
-  (via the handler context in future versions) but the protocol does not
+  (as `ctx.tenant`) but the protocol does not
   mandate how data is partitioned — that lives in handler code.
 - **A discovery endpoint for scopes.** The card already advertises
   `requiredScopes`. No new endpoint is added.

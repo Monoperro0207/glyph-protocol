@@ -73,8 +73,10 @@ const keyPair = {
 const server = new GlyphServer({ keyPair, /* ... */ })
 ```
 
-Rotate via `glyph keys rotate` (see `glyph --help`). Update the secret
-manager with the new private key; the old key remains valid until its
+Rotate with
+`glyph keys rotate --previous-private-key-file <path|-> --private-key-out <path>`.
+Deploy the updated `keys.json` (public keys only) with the new private key in
+your secret manager, and restart the server. The old key remains valid until its
 `validUntil` window expires.
 
 ## Running more than one replica
