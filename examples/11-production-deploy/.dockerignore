@@ -1,0 +1,9 @@
+# The image needs neither: secrets come from the environment and keys.json is
+# mounted by docker-compose.yml.
+.git
+.env*
+*.key
+keys.json
+audit
+node_modules
+test

@@ -5,10 +5,16 @@ services:
       GLYPH_PUBLIC_KEY: ${GLYPH_PUBLIC_KEY}
       GLYPH_PRIVATE_KEY: ${GLYPH_PRIVATE_KEY}
       GLYPH_AUTH_TOKEN: ${GLYPH_AUTH_TOKEN}
-      GLYPH_SERVER_ID: ${GLYPH_SERVER_ID:-glyph.production}
       GLYPH_AUDIT_LOG: /app/audit/receipts.jsonl
     volumes:
       - ./audit:/app/audit
+      # The key registry, written by `glyph keys`. No secrets in it.
+      - type: bind
+        source: ./keys.json
+        target: /app/keys.json
+        read_only: true
+        bind:
+          create_host_path: false # fail if missing, instead of making a directory
     restart: unless-stopped
   edge:
     image: caddy:2-alpine
