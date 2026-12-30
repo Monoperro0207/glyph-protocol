@@ -1,4 +1,4 @@
-import type { CheckResult, LevelRunner } from '../types.js'
+import type { CheckResult, LevelContext, LevelRunner } from '../types.js'
 
 /**
  * Security level — confirmation gate, auth, rate limit and handler timeout.
@@ -98,18 +98,13 @@ export const securityLevel: LevelRunner = async (ctx) => {
     add('security.auth.required', 'skipped', 'no authToken supplied — server is assumed open')
   } else {
     try {
-      const { status } = await ctx.http(
-        'GET',
-        '/lexicon',
-        undefined,
-        // intentionally omit auth header
-        { authorization: '' },
-      )
-      const ok = status === 401 || status === 403
+      const open = await openEndpoints(ctx)
       add(
         'security.auth.required',
-        ok ? 'passed' : 'failed',
-        ok ? `unauthenticated request → ${status}` : `expected 401/403, got ${status}`,
+        open.length === 0 ? 'passed' : 'failed',
+        open.length === 0
+          ? 'unauthenticated requests are rejected on every gated endpoint'
+          : `expected 401/403 without a token, got ${open.join(', ')}`,
       )
     } catch (e) {
       add('security.auth.required', 'failed', errMsg(e))
@@ -142,15 +137,16 @@ export const securityLevel: LevelRunner = async (ctx) => {
   }
 
   // 6. Rate limit — burst until the server responds 429. MUST run LAST in the
-  //    security level: it drains the rate-limit bucket and any subsequent HTTP
-  //    check would receive spurious 429 responses.
+  //    whole suite (the runner runs this level last): it drains the rate-limit
+  //    bucket and any subsequent HTTP check would receive spurious 429 responses.
   const echo = ctx.fixtures.echo
   if (!echo || !ctx.lexiconNames.includes(echo)) {
     add('security.rateLimit', 'skipped', 'fixtures.echo required for a rate-limit burst')
   } else {
     try {
       let sawLimit = false
-      for (let i = 0; i < 200; i++) {
+      const burst = ctx.rateLimitBurst ?? 200
+      for (let i = 0; i < burst; i++) {
         const { status } = await ctx.http('POST', `/glyphs/${encodeURIComponent(echo)}/call`, {
           input: { value: 'x' },
         })
@@ -164,7 +160,7 @@ export const securityLevel: LevelRunner = async (ctx) => {
         sawLimit ? 'passed' : 'skipped',
         sawLimit
           ? 'burst eventually produced 429'
-          : 'no 429 within 200 calls — server may have rate limit disabled',
+          : `no 429 within ${burst} calls — server may have rate limit disabled`,
       )
     } catch (e) {
       add('security.rateLimit', 'failed', errMsg(e))
@@ -172,6 +168,44 @@ export const securityLevel: LevelRunner = async (ctx) => {
   }
 
   return checks
+}
+
+/**
+ * The endpoints that answer without a token. Only `/health` is public
+ * (spec/security.md), so every other one is probed. POST bodies are not JSON:
+ * a server that lets them through rejects them before any tool can run.
+ */
+async function openEndpoints(ctx: LevelContext): Promise<string[]> {
+  // `optional` endpoints answer 404 when the server does not have them.
+  const probes: { method: 'GET' | 'POST'; path: string; optional?: boolean }[] = [
+    { method: 'POST', path: '/handshake' },
+    { method: 'GET', path: '/lexicon' },
+    { method: 'GET', path: '/keys', optional: true },
+  ]
+  const echo = ctx.fixtures.echo
+  const name = echo && ctx.lexiconNames.includes(echo) ? echo : ctx.lexiconNames[0]
+  if (name) {
+    probes.push(
+      { method: 'GET', path: '/glyphs/:name' },
+      { method: 'GET', path: '/glyphs/:name/manifest', optional: true },
+      { method: 'POST', path: '/glyphs/:name/prepare' },
+      { method: 'POST', path: '/glyphs/:name/call' },
+    )
+  }
+
+  const open: string[] = []
+  for (const { method, path, optional } of probes) {
+    const { status } = await ctx.http(
+      method,
+      path.replace(':name', encodeURIComponent(name ?? '')),
+      method === 'POST' ? '{not json' : undefined,
+      // intentionally omit auth header
+      { authorization: '' },
+    )
+    if (status === 401 || status === 403 || (status === 404 && optional)) continue
+    open.push(`${method} ${path} → ${status}`)
+  }
+  return open
 }
 
 function errMsg(e: unknown): string {

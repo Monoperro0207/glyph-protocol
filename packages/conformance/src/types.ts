@@ -38,6 +38,8 @@ export interface CheckResult {
   /** `true`/`false` for passed checks; `skipped` for fixtures the server did not expose. */
   status: 'passed' | 'failed' | 'skipped'
   detail: string
+  /** A mandatory check of a `secure` or `production` run that was skipped; its level fails. */
+  required?: boolean
 }
 
 export interface LevelSummary {
@@ -45,7 +47,7 @@ export interface LevelSummary {
   passed: number
   failed: number
   skipped: number
-  /** A level is `pass` when no check failed (skipped is allowed). */
+  /** `fail` when a check failed, or when a mandatory check of a strict profile did not run. */
   status: 'pass' | 'fail'
 }
 
@@ -87,12 +89,18 @@ export interface ConformanceOptions {
    * Convenience preset that maps to a level subset.
    * Takes precedence over `levels` when both are provided.
    * `minimal` = discovery+execution, `secure` = +security, `production` = +governance.
+   * In `secure` (the default) and `production`, a skipped mandatory check fails its level.
    */
   profile?: ConformanceProfile
   /** Glyph names the server-under-test exposes for execution/security checks. */
   fixtures?: FixtureGlyphs
-  /** Optional bearer token if the server requires auth. */
+  /** Bearer token of a protected server. Mandatory in `secure` and `production`. */
   authToken?: string
+  /**
+   * How many calls `security.rateLimit` sends while waiting for a 429.
+   * Defaults to 200; raise it above the server's limit per window.
+   */
+  rateLimitBurst?: number
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -119,6 +127,7 @@ export interface LevelContext {
   validators: Record<string, PlainValidator>
   fixtures: FixtureGlyphs
   authToken?: string
+  rateLimitBurst?: number
   /** Names of glyphs discovered via /lexicon. Populated by discovery level. */
   lexiconNames: string[]
 }

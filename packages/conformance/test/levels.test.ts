@@ -1,6 +1,6 @@
 import { deepStrictEqual, ok } from 'node:assert'
 import { describe, it } from 'node:test'
-import { buildKeyEntry, buildKeyRegistry, generateKeyPair } from '@glyphp/core'
+import { buildKeyEntry, buildKeyRegistry, generateKeyPair, signManifest } from '@glyphp/core'
 import { discoveryLevel } from '../src/levels/discovery.js'
 import { executionLevel } from '../src/levels/execution.js'
 import { governanceLevel } from '../src/levels/governance.js'
@@ -427,25 +427,29 @@ describe('governance level', () => {
 
   it('manifest published and valid → passed', async () => {
     const echo = 'echo'
+    const kp = generateKeyPair()
+    const card = { id: 'ee'.repeat(32), name: echo, publicKey: kp.publicKey }
+    const unsigned = {
+      manifestVersion: '0.1',
+      toolName: echo,
+      previousCardId: 'bb'.repeat(32),
+      newCardId: card.id,
+      reason: 'update',
+      breaking: false,
+      securityImpact: 'none' as const,
+      issuedAt: new Date().toISOString(),
+      serverPublicKey: kp.publicKey,
+    }
+    const manifest = { ...unsigned, signature: signManifest(unsigned, kp.privateKey) }
     const res = await governanceLevel(
       ctx({
         fixtures: { echo },
         lexiconNames: [echo],
         http(method, path) {
-          if (path.includes('/manifest')) {
-            return okJson({
-              glyphName: echo,
-              version: 1,
-              publicKey: 'aa'.repeat(32),
-              glyphId: 'bb'.repeat(32),
-              changes: [],
-              signature: 'cc'.repeat(64),
-            })
-          }
+          if (path.includes('/manifest')) return okJson(manifest)
           if (path.includes('/keys'))
-            return okJson({ keys: [{ fingerprint: 'aa'.repeat(32), publicKey: 'dd'.repeat(32) }] })
-          if (path.includes('?depth=')) return okJson({ id: 'ee'.repeat(32), name: echo })
-          return okJson({ id: 'ee'.repeat(32), name: echo })
+            return { status: 404, headers: new Headers(), json: {}, text: '' }
+          return okJson(card)
         },
       }),
     )
@@ -471,7 +475,8 @@ describe('governance level', () => {
           }
           if (path.includes('/manifest'))
             return { status: 404, headers: new Headers(), json: {}, text: '' }
-          if (path.includes('?depth=')) return okJson({ id: 'ee'.repeat(32), name: echo })
+          if (path.includes('?depth='))
+            return okJson({ id: 'ee'.repeat(32), name: echo, publicKey: kp.publicKey })
           return okJson({ id: 'ee'.repeat(32), name: echo })
         },
       }),

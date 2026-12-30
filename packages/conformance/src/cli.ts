@@ -16,6 +16,7 @@ interface Args {
   output?: string
   markdown?: string
   authToken?: string
+  rateLimitBurst?: number
   fixtures: FixtureGlyphs
   help: boolean
 }
@@ -37,21 +38,40 @@ function parseArgs(argv: string[]): Args {
       }
     } else if (arg === '--level' || arg === '--levels') {
       const value = argv[++i] ?? ''
-      // Preset profile names resolve to the corresponding level list.
+      // A preset name selects the profile, with its mandatory checks. `all` and
+      // lists of level names select levels only, where skips are allowed.
       if (value in PROFILE_LEVELS) {
-        out.levels = [...PROFILE_LEVELS[value as ConformanceProfile]]
-      } else if (value === 'all') {
-        out.levels = Array.from(ALL_LEVELS)
-      } else {
-        out.levels = value
-          .split(',')
-          .map((s) => s.trim() as ConformanceLevel)
-          .filter((s) => (ALL_LEVELS as readonly string[]).includes(s))
+        out.profile = value as ConformanceProfile
+        out.levels = undefined
+        continue
       }
+      const names =
+        value === 'all'
+          ? [...ALL_LEVELS]
+          : value
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+      const unknown = names.filter((s) => !(ALL_LEVELS as readonly string[]).includes(s))
+      if (names.length === 0 || unknown.length > 0) {
+        console.error(
+          `unknown level "${unknown.join(', ') || value}" — valid: all, ${[...Object.keys(PROFILE_LEVELS), ...ALL_LEVELS].join(', ')}`,
+        )
+        process.exit(2)
+      }
+      out.levels = names as ConformanceLevel[]
+      out.profile = undefined
     } else if (arg === '--output') out.output = argv[++i]
     else if (arg === '--markdown') out.markdown = argv[++i]
     else if (arg === '--auth-token') out.authToken = argv[++i]
-    else if (arg === '--fixture-echo') out.fixtures.echo = argv[++i]
+    else if (arg === '--rate-limit-burst') {
+      const value = Number(argv[++i])
+      if (!Number.isInteger(value) || value < 1) {
+        console.error('--rate-limit-burst takes a positive integer')
+        process.exit(2)
+      }
+      out.rateLimitBurst = value
+    } else if (arg === '--fixture-echo') out.fixtures.echo = argv[++i]
     else if (arg === '--fixture-requires-confirmation') {
       out.fixtures.requiresConfirmation = argv[++i]
     } else if (arg === '--fixture-slow') out.fixtures.slow = argv[++i]
@@ -73,6 +93,8 @@ if (args.help || !args.baseUrl) {
       '',
       'options:',
       '  --level <preset|list|all>      profile preset or comma-separated levels',
+      '    secure and production fail a level when a mandatory check is skipped;',
+      '    minimal, all and level lists allow skips and report them.',
       '    presets:  minimal  = discovery + execution',
       '              secure   = discovery + execution + security (default)',
       '              production = all four levels',
@@ -81,7 +103,8 @@ if (args.help || !args.baseUrl) {
       '  --output <file>               write report JSON',
       '  --markdown <file>             write report as markdown',
       '  --auth-token <token>          bearer token for protected servers',
-      '                                 (required for production-level gates)',
+      '                                 (mandatory for secure and production)',
+      '  --rate-limit-burst <n>        calls sent while waiting for a 429 (default 200)',
       '  --fixture-echo <name>         a safe echo glyph (execution level)',
       '  --fixture-requires-confirmation <name>',
       '                                a glyph that requires confirmation (security)',
@@ -92,6 +115,9 @@ if (args.help || !args.baseUrl) {
       'example: glyph-conformance http://localhost:3100 --level production \\',
       '           --auth-token my-secret \\',
       '           --fixture-echo conformance-echo \\',
+      '           --fixture-requires-confirmation conformance-requires-confirmation \\',
+      '           --fixture-slow conformance-slow \\',
+      '           --fixture-invalid-output conformance-invalid-output \\',
       '           --output report.json --markdown report.md',
     ].join('\n'),
   )
@@ -116,6 +142,7 @@ const report = await runConformance(args.baseUrl, {
   profile: args.profile,
   fixtures: args.fixtures,
   authToken: args.authToken,
+  rateLimitBurst: args.rateLimitBurst,
 })
 console.log(formatReport(report))
 

@@ -82,7 +82,7 @@ test('security.rateLimit — pass when server enforces rate limiting', async () 
 
 // ── manifest tampering: invalid signature detected ──
 
-test('governance.manifest — skip when manifest has no valid signature (structural validity only)', async () => {
+test('governance.manifest — fail when the manifest signature is forged', async () => {
   const server = new GlyphServer()
   server.register(
     defineGlyph({
@@ -120,13 +120,7 @@ test('governance.manifest — skip when manifest has no valid signature (structu
   })
   const manifestCheck = report.checks.find((c) => c.name === 'governance.manifest')
   assert.ok(manifestCheck)
-  // Note: governance.manifest only validates UpdateManifest JSON Schema.
-  // Cryptographic signature verification is at a different layer (verifyManifest from @glyphp/core).
-  // The conformance suite currently only checks schema-level correctness.
-  assert.ok(
-    manifestCheck.status === 'passed' || manifestCheck.status === 'skipped',
-    `manifest check: ${manifestCheck.status} — ${manifestCheck.detail}`,
-  )
+  assert.equal(manifestCheck.status, 'failed', manifestCheck.detail)
 })
 
 // ── key registry attack: broken chain detection ──
@@ -205,7 +199,11 @@ test('governance.keyRegistry — skipped when no registry published', async () =
 // ── integration: complete conformance run against a valid server ──
 
 test('full conformance against fixture server passes all levels', async () => {
-  const server = new GlyphServer()
+  const server = new GlyphServer({
+    auth: { tokens: ['secret-token'] },
+    rateLimit: { windowMs: 60_000, max: 100 },
+    callTimeoutMs: 200,
+  })
   for (const g of buildFixtureGlyphs()) server.register(g)
 
   const report = await runConformance('http://glyph', {
@@ -216,6 +214,7 @@ test('full conformance against fixture server passes all levels', async () => {
       slow: 'conformance-slow',
       invalidOutput: 'conformance-invalid-output',
     },
+    authToken: 'secret-token',
   })
   assert.equal(report.passed, true, 'should pass all levels')
   for (const level of report.levels) {
