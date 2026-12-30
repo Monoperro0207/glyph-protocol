@@ -41,6 +41,7 @@ const DEFAULT_CALL_TIMEOUT_MS = 30_000
 const MAX_BODY_BYTES = 1_048_576
 // The callId is signed into the receipt, so its size is bounded.
 const MAX_CALL_ID_LENGTH = 256
+const MAX_BODY_DEPTH = 512
 const CARD_DEPTHS = ['minimal', 'standard', 'rich'] as const
 
 /**
@@ -58,8 +59,8 @@ class HandlerTimeoutError extends Error {}
 /** Thrown when a request body cannot be parsed as JSON. */
 class MalformedJsonError extends Error {}
 
-/** Thrown when a request body is valid JSON but not a JSON object. */
-class BodyNotObjectError extends Error {}
+/** Thrown when a request body is valid JSON but cannot be accepted. The message is sent. */
+class InvalidBodyError extends Error {}
 
 /** Thrown when the request body exceeds the size limit. */
 class PayloadTooLargeError extends Error {}
@@ -100,20 +101,52 @@ async function readJson<T>(c: Context, maxBytes: number): Promise<T> {
       throw new PayloadTooLargeError()
     }
   }
-  let parsed: unknown
+  let body: Uint8Array<ArrayBuffer>
   try {
-    const body = await readBody(c, maxBytes)
-    // The stream is spent: put the bytes back for a policy resolver that reads them.
-    c.req.raw = new Request(c.req.raw, { body })
-    parsed = JSON.parse(new TextDecoder().decode(body))
+    body = await readBody(c, maxBytes)
   } catch (err) {
     if (err instanceof PayloadTooLargeError) throw err
     throw new MalformedJsonError()
   }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new BodyNotObjectError()
+  // The stream is spent: put the bytes back for a policy resolver that reads them.
+  // Built from its parts, because a native Request refuses the Node adapter's own.
+  const { url, method, headers, signal } = c.req.raw
+  c.req.raw = new Request(url, { method, headers, signal, body })
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(body))
+  } catch {
+    throw new MalformedJsonError()
   }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new InvalidBodyError('Request body must be a JSON object')
+  }
+  assertHashable(parsed)
   return parsed as T
+}
+
+/**
+ * Refuses what has no canonical form of its own: `1e999` parses to `Infinity`,
+ * which hashes as `null`, and hashing a value nested too deeply overflows the
+ * stack. The walk goes level by level, so it cannot overflow itself.
+ */
+function assertHashable(body: object): void {
+  let level: unknown[] = [body]
+  for (let depth = 1; level.length > 0; depth++) {
+    if (depth > MAX_BODY_DEPTH) {
+      throw new InvalidBodyError(`Request body is nested more than ${MAX_BODY_DEPTH} levels deep`)
+    }
+    const next: unknown[] = []
+    for (const node of level) {
+      for (const value of Object.values(node as object)) {
+        if (typeof value === 'number' && !Number.isFinite(value)) {
+          throw new InvalidBodyError('Request body holds a number out of range')
+        }
+        if (value !== null && typeof value === 'object') next.push(value)
+      }
+    }
+    level = next
+  }
 }
 
 /**
@@ -135,15 +168,15 @@ function assertCardId(card: GlyphCard): void {
 
 /**
  * True for a callId that can be signed into the receipt and written to an audit
- * log as it is: bounded, and free of the characters sanitize() strips and of
- * the line breaks and tabs it keeps. Visible text that NFKC would rewrite is
+ * log as it is: bounded, valid Unicode, and free of the characters sanitize()
+ * strips and of the line breaks and tabs it keeps. Visible text that NFKC would rewrite is
  * fine, so that finding is ignored.
  */
 function isValidCallId(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     value.length <= MAX_CALL_ID_LENGTH &&
-    !/[\t\n\r\u2028\u2029]/.test(value) &&
+    !/[\t\n\r\u2028\u2029\p{Surrogate}]/u.test(value) &&
     sanitize(value).report.findings.every((f) => f.kind === 'nfkc-normalized')
   )
 }
@@ -180,6 +213,7 @@ export class GlyphServer {
   private rateLimitStore?: RateLimitStore
   private dedupe?: { ttlMs: number; store: DedupeStore }
   private logger: GlyphLogger
+  private warnedUnidentified = false
   private port: number
   private hostname?: string
   private signer: GlyphSigner
@@ -250,8 +284,9 @@ export class GlyphServer {
      * re-executing the handler. The same id with different input, or from
      * another caller, is a different request and executes normally. The caller
      * is the policy principal's `tenant` and `id`; without an `id`, its
-     * `tenant` and bearer token. Callers with none of these share one
-     * identity. Default TTL 5 minutes; inject a shared `store` for
+     * `tenant` and bearer token. A `policy` that yields none of these cannot
+     * tell callers apart, so their calls are not deduplicated; without a
+     * `policy`, anonymous callers share one identity. Default TTL 5 minutes; inject a shared `store` for
      * multi-replica deployments.
      */
     dedupeByClientCallId?: { ttlMs?: number; store?: DedupeStore }
@@ -423,8 +458,8 @@ export class GlyphServer {
       if (err instanceof MalformedJsonError) {
         return errorResponse(c, 400, 'MALFORMED_JSON', 'Request body is not valid JSON')
       }
-      if (err instanceof BodyNotObjectError) {
-        return errorResponse(c, 400, 'VALIDATION_FAILED', 'Request body must be a JSON object')
+      if (err instanceof InvalidBodyError) {
+        return errorResponse(c, 400, 'VALIDATION_FAILED', err.message)
       }
       this.logger.error('[glyph] unhandled error:', err)
       return errorResponse(c, 500, 'INTERNAL_ERROR', 'Internal server error')
@@ -708,8 +743,15 @@ export class GlyphServer {
       const identity = callerIdentity(c, caller)
       // A hash of a JSON object, not joined text: names and callIds may hold
       // any separator. `raw` for the same reason as in confirmationHash.
+      const identified = !this.policy || Object.keys(identity).length > 0
+      if (dedupe && clientCallId && !identified && !this.warnedUnidentified) {
+        this.warnedUnidentified = true
+        this.logger.warn(
+          '[glyph] dedupeByClientCallId is skipped for callers that `policy` does not identify: return an `id` from it.',
+        )
+      }
       const dedupeKey =
-        dedupe && clientCallId
+        dedupe && clientCallId && identified
           ? canonicalHash({
               glyph: name,
               callId: clientCallId,

@@ -259,3 +259,34 @@ test('store failures are logged, not sent to the client', async () => {
   }
   assert.equal(lines.filter((l) => l.includes(SECRET)).length, 2)
 })
+
+test('a number that JSON cannot represent is refused, not hashed as null', async () => {
+  const { ran, send } = setup()
+  for (const path of ['/glyphs/anything/call', '/glyphs/anything/prepare']) {
+    for (const value of ['1e999', '-1e999', '{"a":[1e999]}']) {
+      const res = await send(path, `{"input":${value}}`)
+      assert.equal(res.status, 400, `${path} ${value}`)
+      assert.equal(res.body.error.code, 'VALIDATION_FAILED')
+    }
+  }
+  assert.equal(ran.count, 0)
+})
+
+test('a body nested too deeply is refused instead of overflowing the stack', async () => {
+  const { ran, send } = setup({ dedupeByClientCallId: {} })
+  const nested = (levels: number) => '['.repeat(levels) + ']'.repeat(levels)
+  const res = await send('/glyphs/echo/call', `{"input":{"junk":${nested(200_000)}},"callId":"d"}`)
+  assert.equal(res.status, 400)
+  assert.equal(res.body.error.code, 'VALIDATION_FAILED')
+  assert.equal(ran.count, 0)
+  assert.equal((await send('/glyphs/echo/call', `{"input":{"junk":${nested(100)}}}`)).status, 200)
+})
+
+test('a callId with a lone surrogate is refused, a paired one is not', async () => {
+  const { send } = setup()
+  assert.equal((await send('/glyphs/echo/call', '{"input":{},"callId":"a\\ud800b"}')).status, 400)
+  assert.equal(
+    (await send('/glyphs/echo/call', '{"input":{},"callId":"a\\ud83d\\ude00b"}')).status,
+    200,
+  )
+})

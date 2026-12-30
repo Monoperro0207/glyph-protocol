@@ -212,3 +212,14 @@ test('confirmation: the caller binding survives a store that keeps only the docu
   const own = await post('balance/call', { confirmationToken: await ticket() }, bearer('token-a'))
   assert.equal(own.status, 200)
 })
+
+test('dedupe: callers the policy does not identify never share a recorded response', async () => {
+  const warnings: unknown[] = []
+  const logger = { info() {}, error() {}, warn: (...args: unknown[]) => void warnings.push(args) }
+  // An API-key policy that forgets to return an id: every caller looks the same.
+  const { ran, post } = setup({ policy: () => ({ scopes: [] }), logger })
+  await post('balance/call', { callId: 'req-1' }, { 'x-api-key': 'alice' })
+  await post('balance/call', { callId: 'req-1' }, { 'x-api-key': 'bob' })
+  assert.equal(ran.count, 2)
+  assert.equal(warnings.filter((w) => /dedupeByClientCallId/.test(String(w))).length, 1)
+})

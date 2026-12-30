@@ -1,13 +1,13 @@
 ---
-'@glyphp/server': minor
-'@glyphp/core': patch
+'@glyphp/server': major
+'@glyphp/core': minor
 ---
 
 Security: what one caller leaves on the server can no longer be used by another, hostile request bodies are refused early, and cards are signed only under their own id.
 
-**Recorded responses belong to one caller.** With `dedupeByClientCallId`, two callers that sent the same glyph, `callId` and input got the same recorded response, so one tenant could receive another tenant's result. The key now includes the caller: the `tenant` and `id` your `policy` returns or, without an `id`, the `tenant` and a hash of the bearer token. Return a stable `id` if tokens are refreshed, or a retry with a new token runs the tool again. Names and `callId`s that contain `:` no longer collide.
+**Recorded responses belong to one caller.** With `dedupeByClientCallId`, two callers that sent the same glyph, `callId` and input got the same recorded response, so one tenant could receive another tenant's result. The key now includes the caller: the `tenant` and `id` your `policy` returns or, without an `id`, the `tenant` and a hash of the bearer token. Return a stable `id` if tokens are refreshed, or a retry with a new token runs the tool again. A `policy` that returns neither `id` nor `tenant` for a caller without a bearer token cannot tell callers apart: their calls are no longer deduplicated, and the server logs a warning. Names and `callId`s that contain `:` no longer collide.
 
-**Confirmation tokens belong to one caller.** `POST /glyphs/:name/call` answers `403 INVALID_CONFIRMATION` when the token was prepared by someone else. Custom `ConfirmationStore`s need no change.
+**Confirmation tokens belong to one caller.** `POST /glyphs/:name/call` answers `403 INVALID_CONFIRMATION` when the token was prepared by someone else. A bearer token refreshed between `prepare` and `call` counts as someone else too, unless your `policy` returns a stable `id`. Custom `ConfirmationStore`s need no change.
 
 **Both are bound to the input as it was sent.** They were bound only to the input after your schema parsed it, where every `Date`, `Set` or `Map` hashes the same. With an input such as `z.coerce.date()`, a confirmation for one date could run the tool with another, and a repeated `callId` with a new date replayed the old result. The receipt's `inputHash` is computed as before, so it still does not tell such values apart.
 
@@ -20,6 +20,7 @@ Security: what one caller leaves on the server can no longer be used by another,
 Behavior changes:
 
 - `400 VALIDATION_FAILED` for a JSON body that is not an object (`null` returned 500), a `callId` that is not a string, is longer than 256 characters or holds control or invisible characters (line breaks, tabs, zero-width and bidi characters, and the joiners inside some emoji; visible non-ASCII text is fine), a `confirmationToken` that is not a string, an unknown `preferredCardDepth` in the handshake, and a missing `input` even if the schema accepts `undefined` (it returned 500, on `/call` after running the tool). `null` counts as "not a string" for `callId` and `confirmationToken`: omit the field instead.
+- `400 VALIDATION_FAILED` for a body nested more than 512 levels deep, or with a number JSON cannot hold (`1e999`), which was hashed as `null`. A `callId` must also be valid Unicode.
 - A confirmation needs the same input in `prepare` and `call`, as sent. Writing out a default that `prepare` left out, or calling with `ticket.input` when parsing changed the input, is a different input and gets `403 INVALID_CONFIRMATION`. Key order does not matter. The same applies to retries with a `callId`.
 - An input whose parsed form cannot be hashed (for example a `BigInt`) still returns 500, but now before the tool runs instead of after.
 - An approval flow where one identity prepares the confirmation and another one uses it stops working. Both requests must come from the same caller.
