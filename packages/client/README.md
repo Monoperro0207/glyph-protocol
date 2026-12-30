@@ -60,6 +60,11 @@ With `trust: { enabled: true }`, the `policies` in a provider's trust entry are
 enforced on every call: `allowedRiskTiers`, `requireAttestation` and
 `requireReceiptVerification`. They can only tighten the client's own settings.
 
+`new ProviderTrustResolver({ httpDiscovery: true, allowedDomains: ['tools.example'] })`
+also looks a provider up at `https://tools.example/.well-known/glyph-trust`. A
+domain vouches for itself there, so only domains you list, or whose key you pin
+in `genesis`, are asked. Any other provider stays unknown.
+
 ## Revoked signing keys
 
 `keyRegistry` makes `call()` refuse a tool signed by a revoked key
@@ -72,9 +77,29 @@ enforced on every call: `allowedRiskTiers`, `requireAttestation` and
   `FileKeyRegistry`, reads a registry from somewhere else.
 - `false`, the default of `new GlyphClient()`, does not check.
 
-A registry served by the tool server helps when the provider revokes its own
-key. It does not protect you from someone who controls that server, who can
-publish no registry or a different one. For that, use an independent source.
+With `'server'`, the client remembers the last registry it accepted and refuses
+one that does not extend it: an old registry, a fork without a revocation, or a
+404 where there was a registry. `call()` then throws `GlyphKeyRegistryError`
+with `reason` `'rolled_back'` or `'disappeared'`; other failed lookups have
+`'lookup_failed'`. A first key with a new `validFrom`, as in a server that builds
+its registry at startup, is accepted; a different first key is not. If the
+provider confirms that it started over, the error message says how to make the
+client forget the old registry. To keep that memory across restarts, add a file:
+
+```typescript
+import { FileKeyRegistryStore, FilePinStore, GlyphClient } from '@glyphp/client'
+
+const client = GlyphClient.production({
+  baseUrl: 'https://glyph.example',
+  pins: new FilePinStore('./pins.json'),
+  keyRegistryStore: new FileKeyRegistryStore('./keys-seen.json'),
+})
+```
+
+A client that has never seen the server cannot tell that the first registry it
+gets is old or forged. A registry served by the tool server therefore helps when
+the provider revokes its own key, but does not protect a new client from someone
+who controls that server. For that, use an independent source.
 
 ## Rendering tool output for an LLM
 

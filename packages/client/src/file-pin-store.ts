@@ -36,6 +36,10 @@ export class StoreFileError extends Error {
   }
 }
 
+/** Store files say which tools and keys the user trusts: owner access only. */
+const FILE_MODE = 0o600
+const DIR_MODE = 0o700
+
 const DEFAULT_LOCK_TIMEOUT_MS = 10_000
 const DEFAULT_STALE_LOCK_MS = 30_000
 
@@ -56,8 +60,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
  * A JSON file holding `{ version: 1, [key]: { [name]: value } }`, read fresh
  * on every access and written only through {@link update}: a read-modify-write
  * of the current file content under an exclusive lock, committed with an
- * atomic temp-file + rename. Shared by {@link FilePinStore} and
- * `FilePendingAuditQueue`; not exported from the package root.
+ * atomic temp-file + rename. Shared by {@link FilePinStore},
+ * `FilePendingAuditQueue` and `FileKeyRegistryStore`; not exported from the
+ * package root.
+ *
+ * The file, its temp files and its lock are created with mode 0600, so a file
+ * with wider permissions is narrowed by the next write. Directories created
+ * for it get 0700; one that already exists is left as it is.
  *
  * Reads take no lock: a rename replaces the file atomically, so a reader sees
  * either the old or the new complete file. Every read re-parses the file —
@@ -72,7 +81,7 @@ export class LockedJsonMapFile<V> {
 
   constructor(
     path: string,
-    private readonly key: 'pins' | 'entries',
+    private readonly key: 'pins' | 'entries' | 'registries',
     private readonly kind: string,
     options?: FileStoreOptions,
   ) {
@@ -101,7 +110,7 @@ export class LockedJsonMapFile<V> {
    */
   async update<T>(fn: (map: Map<string, V>) => T | Promise<T>): Promise<T> {
     return this.serializeInProcess(async () => {
-      await mkdir(dirname(this.path), { recursive: true })
+      await mkdir(dirname(this.path), { recursive: true, mode: DIR_MODE })
       const token = await this.acquireLock()
       try {
         const map = await this.read()
@@ -160,7 +169,7 @@ export class LockedJsonMapFile<V> {
   private async commit(content: string, token: string): Promise<void> {
     const tmp = `${this.path}.${process.pid}.${randomUUID()}.tmp`
     try {
-      const fh = await open(tmp, 'wx')
+      const fh = await open(tmp, 'wx', FILE_MODE)
       try {
         await fh.writeFile(content, 'utf8')
         await fh.sync()
@@ -194,7 +203,7 @@ export class LockedJsonMapFile<V> {
     let delay = 5
     for (;;) {
       try {
-        const fh = await open(this.lockPath, 'wx')
+        const fh = await open(this.lockPath, 'wx', FILE_MODE)
         try {
           await fh.writeFile(body, 'utf8')
         } finally {

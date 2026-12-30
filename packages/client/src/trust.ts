@@ -2,6 +2,25 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ProviderTrustEntry } from '@glyphp/types'
 
+/** Limits for HTTP discovery. A trust entry is a few hundred bytes. */
+const HTTP_TIMEOUT_MS = 5_000
+const HTTP_MAX_BYTES = 64 * 1024
+
+const DNS_LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+// The last label starts with a letter: a URL parser reads a host that ends in
+// a number (`127.1`, `0x7f.0x1`) as an IPv4 address.
+const DNS_HOSTNAME = new RegExp(`^(?:${DNS_LABEL}\\.)+(?=[a-z])${DNS_LABEL}$`)
+
+/**
+ * True for a lower-case DNS name with two labels or more: no port, path,
+ * userinfo, IP address or localhost. Upper case is refused because genesis
+ * pins are looked up by the exact provider string, so another spelling of a
+ * domain would escape its pin.
+ */
+function isDnsHostname(value: string): boolean {
+  return value.length <= 253 && DNS_HOSTNAME.test(value) && !value.endsWith('.localhost')
+}
+
 /**
  * ProviderTrustResolver discovers and caches trust entries for glyph
  * providers. Discovery follows a fixed chain:
@@ -9,7 +28,11 @@ import type { ProviderTrustEntry } from '@glyphp/types'
  * 1. **Explicit** — entries passed in the constructor.
  * 2. **Filesystem** — reads `.glyph-trust.json` from `cwd` (or
  *    `fsDiscoveryPath`).
- * 3. **HTTP** — fetches `https://{provider}/.well-known/glyph-trust`.
+ * 3. **HTTP** — with `httpDiscovery`, fetches
+ *    `https://{provider}/.well-known/glyph-trust`, only for a provider that is
+ *    a DNS name the operator allowed: listed in `allowedDomains`, or with a
+ *    pin in `genesis`. The provider name comes from an untrusted card, and a
+ *    domain vouches for itself, so any other provider resolves to nothing.
  *
  * The first source that returns a valid entry wins. Entries are cached
  * in-memory; subsequent resolves return the cached entry.
@@ -29,11 +52,22 @@ export class ProviderTrustResolver {
   private cache = new Map<string, ProviderTrustEntry>()
   private genesisPins = new Map<string, string>()
   private httpDiscovery: boolean
+  private allowedDomains: Set<string>
   private fsDiscoveryPath: string
   private fetchImpl: typeof fetch
 
   constructor(options: {
+    /**
+     * Look providers up over HTTPS. Defaults to `false`. Only for domains
+     * allowed by `allowedDomains` or `genesis`; without either, nothing is.
+     */
     httpDiscovery?: boolean
+    /**
+     * Domains `httpDiscovery` may ask, matched exactly (`acme.com` does not
+     * include `tools.acme.com`). Listing one means trusting whoever controls
+     * it to name the signing keys of the provider with that name.
+     */
+    allowedDomains?: string[]
     fsDiscoveryPath?: string
     explicit?: ProviderTrustEntry[]
     /**
@@ -44,11 +78,13 @@ export class ProviderTrustResolver {
     /**
      * Pre-seeded genesis pins, e.g. restored from a previous session or
      * injected for testing. Keys are provider identifiers; values are
-     * genesis key hex strings.
+     * genesis key hex strings. A pin also allows `httpDiscovery` to ask that
+     * provider's domain, and the entry found there must match it.
      */
     genesis?: Map<string, string>
   }) {
     this.httpDiscovery = options.httpDiscovery ?? false
+    this.allowedDomains = new Set(options.allowedDomains?.map((d) => d.toLowerCase()))
     this.fsDiscoveryPath = options.fsDiscoveryPath ?? process.cwd()
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch
 
@@ -154,15 +190,25 @@ export class ProviderTrustResolver {
   }
 
   private async resolveFromHttp(provider: string): Promise<ProviderTrustEntry | undefined> {
+    if (!isDnsHostname(provider)) return undefined
+    // Every provider resolved before is in the cache, so a pin seen here is one
+    // the operator seeded.
+    if (!this.allowedDomains.has(provider) && !this.genesisPins.has(provider)) return undefined
+    const abort = new AbortController()
+    const timer = setTimeout(() => abort.abort(), HTTP_TIMEOUT_MS)
     try {
-      const url = `https://${provider}/.well-known/glyph-trust`
-      const res = await this.fetchImpl(url)
+      const res = await this.fetchImpl(`https://${provider}/.well-known/glyph-trust`, {
+        redirect: 'error',
+        signal: abort.signal,
+      })
       if (!res.ok) return undefined
-      const parsed = (await res.json()) as ProviderTrustEntry
-      if (!this.isValidEntry(parsed)) return undefined
+      const parsed = JSON.parse(await readCapped(res)) as ProviderTrustEntry
+      if (!this.isValidEntry(parsed) || parsed.provider !== provider) return undefined
       return parsed
     } catch {
       return undefined
+    } finally {
+      clearTimeout(timer)
     }
   }
 
@@ -178,4 +224,16 @@ export class ProviderTrustResolver {
       entry.publicKeys.every((k: unknown) => typeof k === 'string' && k.length > 0)
     )
   }
+}
+
+/** The body as text. Throws, dropping the rest, once it exceeds the limit. */
+async function readCapped(res: Response): Promise<string> {
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for await (const chunk of res.body ?? []) {
+    size += chunk.byteLength
+    if (size > HTTP_MAX_BYTES) throw new Error('trust entry too large')
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks).toString('utf8')
 }

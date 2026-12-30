@@ -97,8 +97,8 @@ function matchesAny(value: string, allow: string[] | undefined): boolean {
 /**
  * Verifies a `glyph-keyless-v1` attestation (RFC-0007). It performs the parts
  * that need no external dependency — bundle parsing, the subject-digest binding
- * (so a bundle cannot be replayed onto another card), and identity-policy
- * matching — and **delegates** the certificate/transparency-log check to an
+ * (so a bundle cannot be replayed onto another card), the integrity of
+ * `card.id`, and identity-policy matching — and **delegates** the certificate/transparency-log check to an
  * injected {@link KeylessBackend}. Without a backend the attestation is
  * `valid` (well-formed and bound) but `trusted: false`: structural recognition
  * without false confidence, mirroring `verifyAttestation`'s recognized/trusted
@@ -135,8 +135,7 @@ export class KeylessVerifier implements AttestationVerifier {
     // Subject binding — the bundle must commit to THIS card's content
     // (RFC-0007 §4.2.1). Recomputed from the attestation-exclusive canonical
     // id, never read from `card.id`: the bundle lives inside `attestation`,
-    // so it cannot commit to the final id that contains it. Content integrity
-    // of `card.id` itself remains `verifyGlyph`'s check (RFC-0007 §3.2).
+    // so it cannot commit to the final id that contains it.
     const expected = keylessSubjectDigest(card)
     if (bundle.subjectDigest !== expected) {
       return {
@@ -144,6 +143,13 @@ export class KeylessVerifier implements AttestationVerifier {
         type: KEYLESS_TYPE,
         error: 'subject digest does not match card content',
       }
+    }
+
+    // Content integrity (RFC-0007 §3.2). The bundle does not cover `card.id`,
+    // and a keyless-only card has no signature for `verifyGlyph` to check, so
+    // without this a forged id would pass as attested.
+    if (computeGlyphId(card) !== card.id) {
+      return { valid: false, type: KEYLESS_TYPE, error: 'card id does not match card content' }
     }
 
     // The bundle is well-formed and bound to this card. Trust now depends on

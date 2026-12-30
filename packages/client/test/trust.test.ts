@@ -90,6 +90,7 @@ test('TRUSTREG-001: HTTP discovery resolves provider keys', async () => {
 
   const resolver = new ProviderTrustResolver({
     httpDiscovery: true,
+    allowedDomains: ['glyph.acme.com'],
     fetchImpl: httpFetch,
   })
 
