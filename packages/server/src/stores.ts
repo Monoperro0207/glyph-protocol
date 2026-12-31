@@ -91,6 +91,10 @@ export interface RateLimitStore {
  * idempotency key and identical input replays the recorded response, while
  * the same key with different input, or from another caller, executes normally
  * (it is a different request, not a retry).
+ *
+ * A server makes identical calls that reach it at once wait for each other.
+ * This interface has no lock, so replicas sharing a store can still both run
+ * the handler.
  */
 export interface DedupeStore {
   /** Returns the recorded response JSON for `key`, if unexpired. */
