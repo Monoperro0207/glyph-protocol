@@ -1,6 +1,6 @@
 {
   "name": "@glyphp/cli",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Command-line tool for the Glyph Protocol — inspect, verify, and scaffold",
   "license": "Apache-2.0",
   "author": "Patrick Espino",

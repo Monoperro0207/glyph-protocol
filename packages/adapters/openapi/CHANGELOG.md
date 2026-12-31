@@ -1,5 +1,12 @@
 # @glyphp/adapter-openapi
 
+## 4.0.1
+
+### Patch Changes
+
+- Updated dependencies [b5e42c0]
+  - @glyphp/server@2.0.1
+
 ## 4.0.0
 
 ### Major Changes

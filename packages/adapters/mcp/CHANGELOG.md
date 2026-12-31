@@ -1,5 +1,12 @@
 # @glyphp/adapter-mcp
 
+## 2.0.1
+
+### Patch Changes
+
+- Updated dependencies [b5e42c0]
+  - @glyphp/server@2.0.1
+
 ## 2.0.0
 
 ### Major Changes
