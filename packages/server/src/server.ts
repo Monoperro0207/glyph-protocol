@@ -25,6 +25,7 @@ import type { Context } from 'hono'
 import { Hono } from 'hono'
 import type { GlyphDefinition } from './define.js'
 import { errorResponse } from './errors.js'
+import { KeyedLock } from './keyed-lock.js'
 import type { AuthConfig, RateLimitConfig } from './middleware.js'
 import { authMiddleware, buildVerify, callerIdentity, rateLimitMiddleware } from './middleware.js'
 import type { CallerPrincipal, PolicyResolver } from './policy.js'
@@ -233,6 +234,7 @@ export class GlyphServer {
   private confirmations: ConfirmationStore
   private rateLimitStore?: RateLimitStore
   private dedupe?: { ttlMs: number; store: DedupeStore }
+  private dedupeLock = new KeyedLock()
   private logger: GlyphLogger
   private warnedUnidentified = false
   private port: number
@@ -311,6 +313,10 @@ export class GlyphServer {
      * if a proxy, cookie or API key tells yours apart, return an `id` from a
      * `policy`. Default TTL 5 minutes; inject a shared `store` for
      * multi-replica deployments.
+     *
+     * Identical calls that reach the same server (one process) at once wait for
+     * each other. Replicas do not: two that receive them at once can both run
+     * the handler, even with a shared `store`.
      */
     dedupeByClientCallId?: { ttlMs?: number; store?: DedupeStore }
     /**
@@ -790,146 +796,151 @@ export class GlyphServer {
               caller: identity,
             })
           : undefined
-      if (dedupe && dedupeKey) {
-        const cached = await dedupe.store.get(dedupeKey)
-        if (cached) return c.json(JSON.parse(cached))
-      }
-
-      // Policy gate: a glyph that declares requiresConfirmation cannot run
-      // without a single-use confirmation token, bound to this exact glyph,
-      // input and caller, obtained from POST /glyphs/:name/prepare.
-      if (glyph.card.cost.requiresConfirmation) {
-        const token = confirmationToken
-        // Spec distinguishes "missing token" from "token present but unknown/
-        // expired/mismatched" — they are different failure modes for clients
-        // and conformance tests to reason about.
-        if (!token) {
-          return errorResponse(
-            c,
-            403,
-            'CONFIRMATION_REQUIRED',
-            'This glyph requires confirmation',
-            {
-              glyph: name,
-              cost: glyph.card.cost,
-              hint: `POST /glyphs/${name}/prepare to obtain a confirmation token`,
-            },
-          )
+      // From the cache check to the stored response. Calls that share a key
+      // take turns, so a simultaneous duplicate finds what the first recorded.
+      const execute = async () => {
+        if (dedupe && dedupeKey) {
+          const cached = await dedupe.store.get(dedupeKey)
+          if (cached) return c.json(JSON.parse(cached))
         }
-        const pending = await this.confirmations.consume(token) // single-use
-        if (!pending) {
-          return errorResponse(
-            c,
-            403,
-            'INVALID_CONFIRMATION',
-            'Unknown or already-consumed confirmation token',
-          )
+
+        // Policy gate: a glyph that declares requiresConfirmation cannot run
+        // without a single-use confirmation token, bound to this exact glyph,
+        // input and caller, obtained from POST /glyphs/:name/prepare.
+        if (glyph.card.cost.requiresConfirmation) {
+          const token = confirmationToken
+          // Spec distinguishes "missing token" from "token present but unknown/
+          // expired/mismatched" — they are different failure modes for clients
+          // and conformance tests to reason about.
+          if (!token) {
+            return errorResponse(
+              c,
+              403,
+              'CONFIRMATION_REQUIRED',
+              'This glyph requires confirmation',
+              {
+                glyph: name,
+                cost: glyph.card.cost,
+                hint: `POST /glyphs/${name}/prepare to obtain a confirmation token`,
+              },
+            )
+          }
+          const pending = await this.confirmations.consume(token) // single-use
+          if (!pending) {
+            return errorResponse(
+              c,
+              403,
+              'INVALID_CONFIRMATION',
+              'Unknown or already-consumed confirmation token',
+            )
+          }
+          const valid =
+            Date.now() < pending.expiresAt &&
+            pending.glyphName === name &&
+            pending.inputHash === confirmationHash(body.input, parsed.data, identity)
+          if (!valid) {
+            return errorResponse(
+              c,
+              403,
+              'INVALID_CONFIRMATION',
+              'Expired or mismatched confirmation token',
+            )
+          }
         }
-        const valid =
-          Date.now() < pending.expiresAt &&
-          pending.glyphName === name &&
-          pending.inputHash === confirmationHash(body.input, parsed.data, identity)
-        if (!valid) {
-          return errorResponse(
-            c,
-            403,
-            'INVALID_CONFIRMATION',
-            'Expired or mismatched confirmation token',
-          )
-        }
-      }
 
-      // The handler gets an AbortSignal that fires on timeout. A cooperating
-      // handler forwards it to fetch/child processes so a timed-out call stops
-      // doing real work; one that ignores it still runs to completion.
-      const controller = new AbortController()
-      const start = Date.now()
-      let result: unknown
-      try {
-        result = await withTimeout(
-          glyph.handler(parsed.data, { signal: controller.signal, tenant: caller?.tenant }),
-          this.callTimeoutMs,
-          () => controller.abort(),
-        )
-      } catch (err) {
-        if (err instanceof HandlerTimeoutError) {
-          return errorResponse(
-            c,
-            504,
-            'HANDLER_TIMEOUT',
-            `Handler exceeded the ${this.callTimeoutMs}ms timeout`,
-          )
-        }
-        return errorResponse(
-          c,
-          502,
-          'HANDLER_ERROR',
-          // The message can quote upstream text (an MCP or HTTP error), and it
-          // reaches the model like a result does: same cleaning as the payload.
-          err instanceof Error
-            ? (sanitize(err.message).value as string)
-            : 'The handler threw an error',
-        )
-      }
-      const latencyMs = Date.now() - start
-
-      const checked = glyph.outputSchema.safeParse(result)
-      if (!checked.success) {
-        return invalidValue(
-          c,
-          502,
-          'OUTPUT_VALIDATION_FAILED',
-          'Handler output did not match the declared output schema',
-          checked.error.issues,
-        )
-      }
-
-      // Make "inert data" literal: strip invisible / dangerous characters from
-      // the output before it is delivered or hashed. The receipt commits to
-      // the sanitized payload and to the report of what was removed.
-      const { value: cleanOutput, report: inspection } = sanitize(checked.data)
-
-      // Signed audit receipt: a tamper-evident record of this execution.
-      const receiptBase: Omit<CallReceipt, 'signature'> = {
-        receiptVersion: RECEIPT_VERSION,
-        callId,
-        glyphId: glyph.card.id,
-        glyphName: glyph.card.name,
-        inputHash,
-        outputHash: canonicalHash(cleanOutput),
-        inspectionHash: canonicalHash(inspection),
-        riskTier: glyph.card.cost.riskTier,
-        provider: glyph.card.provider,
-        latencyMs,
-        timestamp: new Date().toISOString(),
-        serverPublicKey: this.signer.publicKey,
-        ...(clientCallId ? { clientCallId } : {}),
-      }
-      const receipt: CallReceipt = {
-        ...receiptBase,
-        signature: await this.signer.signReceipt(receiptBase),
-      }
-      if (this.onCall) {
+        // The handler gets an AbortSignal that fires on timeout. A cooperating
+        // handler forwards it to fetch/child processes so a timed-out call stops
+        // doing real work; one that ignores it still runs to completion.
+        const controller = new AbortController()
+        const start = Date.now()
+        let result: unknown
         try {
-          this.onCall(receipt)
+          result = await withTimeout(
+            glyph.handler(parsed.data, { signal: controller.signal, tenant: caller?.tenant }),
+            this.callTimeoutMs,
+            () => controller.abort(),
+          )
         } catch (err) {
-          this.logger.error('[glyph] onCall audit hook threw:', err)
+          if (err instanceof HandlerTimeoutError) {
+            return errorResponse(
+              c,
+              504,
+              'HANDLER_TIMEOUT',
+              `Handler exceeded the ${this.callTimeoutMs}ms timeout`,
+            )
+          }
+          return errorResponse(
+            c,
+            502,
+            'HANDLER_ERROR',
+            // The message can quote upstream text (an MCP or HTTP error), and it
+            // reaches the model like a result does: same cleaning as the payload.
+            err instanceof Error
+              ? (sanitize(err.message).value as string)
+              : 'The handler threw an error',
+          )
         }
-      }
+        const latencyMs = Date.now() - start
 
-      const envelope = sealResult(
-        glyph.card.id,
-        callId,
-        cleanOutput,
-        latencyMs,
-        glyph.card.provider,
-        inspection,
-      )
-      const response = { ...envelope, receipt }
-      if (dedupe && dedupeKey) {
-        await dedupe.store.put(dedupeKey, JSON.stringify(response), dedupe.ttlMs)
+        const checked = glyph.outputSchema.safeParse(result)
+        if (!checked.success) {
+          return invalidValue(
+            c,
+            502,
+            'OUTPUT_VALIDATION_FAILED',
+            'Handler output did not match the declared output schema',
+            checked.error.issues,
+          )
+        }
+
+        // Make "inert data" literal: strip invisible / dangerous characters from
+        // the output before it is delivered or hashed. The receipt commits to
+        // the sanitized payload and to the report of what was removed.
+        const { value: cleanOutput, report: inspection } = sanitize(checked.data)
+
+        // Signed audit receipt: a tamper-evident record of this execution.
+        const receiptBase: Omit<CallReceipt, 'signature'> = {
+          receiptVersion: RECEIPT_VERSION,
+          callId,
+          glyphId: glyph.card.id,
+          glyphName: glyph.card.name,
+          inputHash,
+          outputHash: canonicalHash(cleanOutput),
+          inspectionHash: canonicalHash(inspection),
+          riskTier: glyph.card.cost.riskTier,
+          provider: glyph.card.provider,
+          latencyMs,
+          timestamp: new Date().toISOString(),
+          serverPublicKey: this.signer.publicKey,
+          ...(clientCallId ? { clientCallId } : {}),
+        }
+        const receipt: CallReceipt = {
+          ...receiptBase,
+          signature: await this.signer.signReceipt(receiptBase),
+        }
+        if (this.onCall) {
+          try {
+            this.onCall(receipt)
+          } catch (err) {
+            this.logger.error('[glyph] onCall audit hook threw:', err)
+          }
+        }
+
+        const envelope = sealResult(
+          glyph.card.id,
+          callId,
+          cleanOutput,
+          latencyMs,
+          glyph.card.provider,
+          inspection,
+        )
+        const response = { ...envelope, receipt }
+        if (dedupe && dedupeKey) {
+          await dedupe.store.put(dedupeKey, JSON.stringify(response), dedupe.ttlMs)
+        }
+        return c.json(response)
       }
-      return c.json(response)
+      return dedupeKey ? this.dedupeLock.run(dedupeKey, execute) : execute()
     })
   }
 
