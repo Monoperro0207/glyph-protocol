@@ -1,0 +1,48 @@
+{
+  "name": "@glyphp/guard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Protects the MCP servers you already use: what you approved is what runs",
+  "license": "Apache-2.0",
+  "author": "Patrick Espino",
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "prepublishOnly": "pnpm build"
+  },
+  "publishConfig": {
+    "access": "public",
+    "bin": {
+      "guard": "./dist/guard.mjs"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Monoperro0207/glyph-protocol.git",
+    "directory": "packages/guard"
+  },
+  "homepage": "https://github.com/Monoperro0207/glyph-protocol/tree/main/packages/guard#readme",
+  "bugs": "https://github.com/Monoperro0207/glyph-protocol/issues",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "security",
+    "supply-chain",
+    "claude",
+    "cursor",
+    "codex"
+  ],
+  "engines": {
+    "node": ">=20.12"
+  },
+  "devDependencies": {
+    "@glyphp/client": "workspace:*",
+    "@glyphp/core": "workspace:*",
+    "@iarna/toml": "^2.2.5",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "esbuild": "^0.28.2"
+  }
+}

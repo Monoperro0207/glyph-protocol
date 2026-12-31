@@ -398,6 +398,24 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  packages/guard:
+    devDependencies:
+      '@glyphp/client':
+        specifier: workspace:*
+        version: link:../client
+      '@glyphp/core':
+        specifier: workspace:*
+        version: link:../core
+      '@iarna/toml':
+        specifier: ^2.2.5
+        version: 2.2.5
+      '@modelcontextprotocol/sdk':
+        specifier: ^1.32.3
+        version: 1.32.3(zod@4.6.7)
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
+
   packages/integrations/langchain:
     dependencies:
       '@glyphp/client':
