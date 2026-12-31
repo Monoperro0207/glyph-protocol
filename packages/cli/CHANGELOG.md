@@ -1,5 +1,11 @@
 # @glyphp/cli
 
+## 2.0.1
+
+### Patch Changes
+
+- @glyphp/adapter-mcp@2.0.1
+
 ## 2.0.0
 
 ### Major Changes
